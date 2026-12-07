@@ -47,7 +47,7 @@ def program_for(test: unittest.TestCase) -> app.App:
 class TestUpdateButton(unittest.TestCase):
     def test_automatic_offer_installs_only_after_confirmation(self):
         program = program_for(self)
-        release = updates.Release("99.0.0", "", "", ())
+        release = updates.Release("99.0.0", "## Изменения\n- Исправление", "", ())
         button = program.window.update_button
 
         questions = []
@@ -55,7 +55,9 @@ class TestUpdateButton(unittest.TestCase):
         def answer(box):
             questions.append(box.text())
             self.assertIn(release.version, box.text())
+            self.assertEqual(box.informativeText(), "Изменения\n• Исправление")
             cancel = box.defaultButton()
+            self.assertEqual(cancel.text(), "Позже")
             self.assertEqual(box.buttonRole(cancel), QMessageBox.ButtonRole.RejectRole)
             self.assertIs(box.escapeButton(), cancel)
             next(b for b in box.buttons() if box.buttonRole(b) == self.role).click()
@@ -78,6 +80,25 @@ class TestUpdateButton(unittest.TestCase):
             self.assertEqual(len(questions), 2)
         program.updates.current.emit()
         self.assertTrue(button.isHidden())
+
+    def test_long_release_notes_and_empty_notes(self):
+        program = program_for(self)
+        for notes in ("", "Изменение\r\n" * 20):
+            release = updates.Release("99.0.0", notes, "", ())
+
+            def later(box, notes=notes):
+                self.assertEqual(box.defaultButton().text(), "Позже")
+                self.assertEqual(box.detailedText(), notes.strip().replace("\r\n", "\n"))
+                self.assertLessEqual(len(box.informativeText().splitlines()), 8)
+                box.defaultButton().click()
+
+            with (
+                mock.patch.object(QMessageBox, "exec", later),
+                mock.patch.object(program.updates, "install") as install,
+            ):
+                program.updates.offered.emit(release, False)
+                program.window.update_button.click()
+                install.assert_not_called()
 
     def test_manual_check_opens_confirmation_immediately(self):
         program = program_for(self)

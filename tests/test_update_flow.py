@@ -155,6 +155,28 @@ class TestUpdates(unittest.TestCase):
         self.assertEqual(self.notices[-1], "Обновление не поставить")
         download.assert_not_called()
 
+    def test_download_progress_and_retry_after_failure(self):
+        events = []
+        self.flow.downloading.connect(events.append)
+        self.flow.progress.connect(events.append)
+
+        def fail(_file, progress):
+            progress(0, 0)
+            progress(420, 1000)
+            progress(421, 1000)
+            self.flow.check(settings.Settings(), manual=True)
+            raise OSError("offline")
+
+        with (
+            mock.patch.object(updates, "download", side_effect=fail),
+            mock.patch.object(updates, "latest") as latest,
+            self.assertLogs(update_flow.log, "WARNING"),
+        ):
+            self.flow.install(release("99.0.0"))
+        latest.assert_not_called()
+        self.assertEqual(events, [True, 42, False])
+        self.assertFalse(self.started)
+
     def test_installer_runs_and_the_program_exits(self):
         with (
             mock.patch.object(update_flow.updates, "download", return_value=pathlib.Path("setup.exe")),

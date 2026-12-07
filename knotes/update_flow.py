@@ -31,6 +31,7 @@ class Updates(QObject):
     offered = Signal(object, bool)  # newer GitHub release and whether the user requested the check
     current = Signal()
     downloading = Signal(bool)
+    progress = Signal(int)
     started = Signal()  # the installer or the swap runs: the program exits for it
 
     def __init__(self, busy: Callable[[], bool]):
@@ -42,6 +43,8 @@ class Updates(QObject):
         self._manual_requested = False
 
     def check(self, config: settings.Settings, manual: bool = False) -> None:
+        if self._downloading:
+            return
         if not manual and (not config.check_for_updates or not updates.frozen() or time.monotonic() < self._next_check):
             return
         self._manual_requested |= manual
@@ -53,6 +56,8 @@ class Updates(QObject):
     def _release_arrived(self, result: object) -> None:
         self._checking = False
         manual, self._manual_requested = self._manual_requested, False
+        if self._downloading:
+            return
         if isinstance(result, Exception):
             self._next_check = time.monotonic() + RETRY_INTERVAL_S
             log.warning("cannot check for updates: %s", result)
@@ -106,7 +111,7 @@ class Updates(QObject):
             tr("Downloading the update"),
             tr("Version {version}. Once downloaded, the program restarts.", version=release.version),
         )
-        run_in_background(QThreadPool.globalInstance(), lambda: _prepare(file), self._update_ready)
+        run_in_background(QThreadPool.globalInstance(), lambda: _prepare(file, self.progress.emit), self._update_ready)
 
     def _update_ready(self, result: object) -> None:
         self._downloading = False
@@ -146,8 +151,18 @@ def _installable_asset(release: updates.Release) -> updates.Asset:
     return file
 
 
-def _prepare(file: updates.Asset) -> Prepared:
-    path = updates.download(file)
+def _prepare(file: updates.Asset, progress: Callable[[int], None]) -> Prepared:
+    last = 0
+
+    def report(done: int, total: int) -> None:
+        nonlocal last
+        percent = min(100, done * 100 // total) if total > 0 else 0
+        if percent != last:
+            progress(percent)
+            last = percent
+
+    path = updates.download(file, progress=report)
+    report(1, 1)
     if updates.installed():
         return Prepared("установщик", path)
     return Prepared("копия", updates.stage_portable(path))

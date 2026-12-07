@@ -176,7 +176,8 @@ class App(QObject):
         self.updates.offered.connect(self._offer_update)
         self.updates.current.connect(self._clear_update)
         self.window.update_requested.connect(self._confirm_update)
-        self.updates.downloading.connect(lambda active: self.window.update_button.setEnabled(not active))
+        self.updates.downloading.connect(self.window.update_button.downloading)
+        self.updates.progress.connect(self.window.update_button.progress)
         self.updates.started.connect(self.quit_app)
 
     def _timer(self, ms: int, action: object) -> QTimer:
@@ -268,6 +269,7 @@ class App(QObject):
             tr("Update available"),
             tr("Install version {version}? The app will restart after downloading.", version=release.version),
             tr("Update"),
+            notes=release.notes,
         )
         if confirmed and self._available_update == release:
             self.updates.install(release)

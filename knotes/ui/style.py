@@ -61,7 +61,7 @@ MICROPHONE, HEADPHONES, DOT = "", "", ""
 COLLAPSE, EXPAND, UP, DOWN = "", "", "", ""
 RIGHT = ""
 STAR, PAUSE, LATER_SPAN, STOP = "", "", "", ""
-SYNC = ""
+DOWNLOAD = ""
 SEARCH, SETTINGS, HELP, MORE, REFRESH, EYE = "", "", "", "", "", ""
 FILTER_FILES, FOLDER, DOCUMENT, SEND, UPLOAD = "", "", "", "", ""
 PLUS, CLOSE, BOOK, VIDEO = "", "", "", ""
@@ -371,11 +371,19 @@ def ask(parent_: QWidget, title: str, text: str, warning: bool = False) -> bool:
     return box.exec() in (QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.Ok)
 
 
-def confirm(parent_: QWidget, title: str, text: str, action: str) -> bool:
+def confirm(parent_: QWidget, title: str, text: str, action: str, *, notes: str | None = None) -> bool:
     box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=parent_)
     box.setTextFormat(Qt.TextFormat.PlainText)
+    if notes and notes.strip():
+        changes = re.sub(r"^#{1,6}\s+", "", notes.strip().replace("\r\n", "\n"), flags=re.MULTILINE)
+        changes = re.sub(r"^[-*] ", "• ", changes, flags=re.MULTILINE).replace("**", "")
+        preview = "\n".join(changes.splitlines()[:8])[:500]
+        if preview != changes:
+            box.setDetailedText(changes)
+            preview = preview.rstrip() + "…"
+        box.setInformativeText(preview)
     accept = box.addButton(action, QMessageBox.ButtonRole.AcceptRole)
-    cancel = box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+    cancel = box.addButton(tr("Later") if notes is not None else tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(cancel)
     box.setEscapeButton(cancel)
     box.exec()
@@ -552,10 +560,11 @@ QListWidget#проекты::item:selected {{ background: {frame_box}; }}
 QToolButton#значок {{ font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
     font-size: 15px; }}
 QToolButton#значок {{ border: none; border-radius: 4px; padding: 6px; min-width: 20px; }}
-QToolButton#обновление {{ background: transparent; border: 1px solid transparent; border-radius: 6px; }}
-QToolButton#обновление:hover {{ background: {hover}; }}
-QToolButton#обновление:pressed {{ background: {choice}; }}
-QToolButton#обновление:focus {{ border-color: {a}; }}
+QPushButton#обновление {{ color: {choice_text}; background: transparent; text-align: left; padding: 0 0 0 11px;
+    border: 1px solid transparent; border-radius: 6px; }}
+QPushButton#обновление:hover {{ background: {hover}; }}
+QPushButton#обновление:pressed {{ background: {choice}; }}
+QPushButton#обновление:focus {{ border-color: {a}; }}
 QToolButton#значок:hover {{ background: {hover}; }}
 QToolButton#значок:checked {{ background: {choice}; color: {choice_text}; }}
 QToolButton#значок::menu-indicator {{ image: none; width: 0; }}

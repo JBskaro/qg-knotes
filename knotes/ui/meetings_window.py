@@ -1083,7 +1083,7 @@ class MeetingsWindow(QWidget):
         return tour.area_of(kind, self, item)
 
     def show_update(self, version: str) -> None:
-        self.update_button.setVisible(bool(version))
+        self.update_button.show_version(version)
 
     def set_recording(self, running: bool, seconds: float = 0) -> None:
         """Record button: blue "Start recording" or red "Stop 12:34"."""

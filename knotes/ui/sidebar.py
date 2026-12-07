@@ -3,7 +3,7 @@
 the collapsed icon strip."""
 
 from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -11,7 +11,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QToolButton,
+    QSizePolicy,
+    QPushButton,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
@@ -52,6 +54,67 @@ class _SectionList(QListWidget):
         return QSize(0, self.sizeHint().height())
 
 
+class _UpdateButton(QPushButton):
+    def __init__(self):
+        super().__init__()
+        self.collapsed = False
+        self.version = ""
+        self.percent = None
+        self.setIconSize(QSize(18, 18))
+        self.setObjectName("обновление")
+        self.setFixedHeight(40)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
+        self.hide()
+
+    def show_version(self, version: str) -> None:
+        self.version = version
+        self.setVisible(bool(version))
+        self._label()
+
+    def downloading(self, active: bool) -> None:
+        self.percent = 0 if active else None
+        self.setEnabled(not active)
+        self._label()
+
+    def progress(self, percent: int) -> None:
+        if self.percent is not None:
+            self.percent = percent
+            self._label()
+
+    def refresh(self, collapsed: bool) -> None:
+        self.collapsed = collapsed
+        self.setIcon(style.icon(style.DOWNLOAD, "#70DCCB" if style.dark() else "#08746C"))
+        self._label()
+
+    def _label(self) -> None:
+        label = tr("Update to {version}", version=self.version)
+        tip = tr("A new version is available")
+        if self.percent is not None:
+            label = tip = tr("Downloading {percent}%", percent=self.percent)
+        self.setAccessibleName(label)
+        self.setToolTip(tip)
+        self.setText("" if self.collapsed else label)
+
+    def initStyleOption(self, option: QStyleOptionButton) -> None:
+        super().initStyleOption(option)
+        if option.text and option.fontMetrics.horizontalAdvance(option.text) > self.width() - 36:
+            option.text = tr("Update") if self.percent is None else f"{self.percent}%"
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        if self.collapsed:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(26, 180, 163, 65))
+            painter.drawEllipse(self.width() - 13, 3, 11, 11)
+            painter.setBrush(QColor("#55DCC8") if style.dark() else style.accent())
+            painter.drawEllipse(self.width() - 11, 5, 7, 7)
+            painter.end()
+
+
 class SidebarPanel(QFrame):
     """Column of sections around the projects panel. Signal selected(section): a click on a section or "Collapse";
     the highlight changes only when the section is opened (select), not on the click itself."""
@@ -72,15 +135,7 @@ class SidebarPanel(QFrame):
         self._row_label = QLabel(tr("Projects"))
         self._row_label.setObjectName("второй_текст")
         self._plus = style.icon_button(style.PLUS, tr("New project"), self.new_project.emit)
-        tip = tr("Update available")
-        self.update_button = QToolButton()
-        self.update_button.setToolTip(tip)
-        self.update_button.setIconSize(QSize(16, 16))
-        self.update_button.setObjectName("обновление")
-        self.update_button.setFixedSize(36, 34)
-        self.update_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.update_button.setAccessibleName(tip)
-        self.update_button.hide()
+        self.update_button = _UpdateButton()
         header = QHBoxLayout()
         header.setContentsMargins(10, 8, 0, 0)
         header.addWidget(self._row_label)
@@ -94,7 +149,6 @@ class SidebarPanel(QFrame):
                 column.addLayout(part)
             else:
                 column.addWidget(part, 1 if part is projects else 0)
-        column.setAlignment(self.update_button, Qt.AlignmentFlag.AlignLeft)
         self.setMinimumWidth(COLUMN_WIDTH)
         self.repaint_theme()
         self.select("встречи")
@@ -145,7 +199,7 @@ class SidebarPanel(QFrame):
     def repaint_theme(self) -> None:
         """Icons in the theme's text color: redrawn after a theme change."""
         color = self.palette().color(QPalette.ColorRole.WindowText)
-        self.update_button.setIcon(style.icon(style.SYNC, color))
+        self.update_button.refresh(self.collapsed)
         for code, sign, _ in (*SECTIONS, *MEETINGS, *BOTTOM):
             if code == "свернуть" and self.collapsed:
                 sign = style.EXPAND_PANEL
