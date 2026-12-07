@@ -263,6 +263,7 @@ class _Download:
     pauses: tuple[float, ...] = dataclasses.field(default_factory=lambda: PAUSES)
     total: int = 0
     done: int = 0  # bytes in files already done
+    verify: bool = False
     dead: dict[str, str] = dataclasses.field(default_factory=dict)  # host -> reason: not tried again in this download
 
     def report(self, now: int) -> None:
@@ -928,7 +929,9 @@ def _download(z: _Download, model: Model) -> None:
     if size(model) is None:
         raise ModelError(tr(NO_SIZE, title=tr(model.title)))
     with _lock(z.place):
-        if status(z.place.parent, model) == DOWNLOADED:
+        if status(z.place.parent, model) == DOWNLOADED and (
+            not z.verify or all(f.sha256 and _hash(z.place / f.name) == f.sha256 for f in model.files)
+        ):
             return
         _create(z.place)
         (z.place / MARKER).unlink(missing_ok=True)  # while downloading: PARTIAL, not BROKEN
@@ -951,6 +954,12 @@ def _in_turn(folder: pathlib.Path, list_: list[Model], template: _Download) -> N
         progress = template.progress and (lambda done_count, _of, b=done: template.progress(b + done_count, total))
         _download(dataclasses.replace(template, place=folder / model.id, progress=progress), model)
         done += size(model) or 0
+
+
+def repair_speakers(
+    folder: pathlib.Path, list_: list[Model], progress: Callable[[int, int], None], mirror: str
+) -> None:
+    _in_turn(folder, list_, _Download(folder, mirror_address(mirror), progress=progress, verify=True))
 
 
 def download_all(

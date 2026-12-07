@@ -146,7 +146,7 @@ class TestRecognizeFolder(unittest.TestCase):
                     meeting_jobs.recognize_folder(folder, mock.Mock(), (True, True), print), folder / "р.md"
                 )
             self.assertTrue(process.call_args.args[2])  # again
-            self.assertEqual(list(folder.iterdir()), [])  # the old error goes before recognition
+            self.assertEqual(list(folder.iterdir()), [])
             (folder / "микрофон.flac").write_bytes(b"x")
             with mock.patch.object(meeting_jobs.recognition, "process", return_value=folder / "р.md"):
                 meeting_jobs.recognize_folder(folder, mock.Mock(), (False, False), print)

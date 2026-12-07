@@ -28,6 +28,8 @@ from knotes import (
     ics_calendar,
     instance,
     journal,
+    local_engine,
+    media_archive,
     minutes,
     providers,
     transcript,
@@ -130,6 +132,7 @@ class App(QObject):
         self.window.recognize.connect(self.recognize_selected)
         self.window.open_meeting.connect(self.open_meeting)
         self.window.config.connect(self.open_settings)
+        self.window.speech_settings.connect(lambda: self.open_settings_section("распознавание"))
         self.window.help_page.connect(self.open_help)
         self.window.notebook.connect(self.open_notebook)
         self.window.summary.connect(self.open_summary)
@@ -555,7 +558,7 @@ class App(QObject):
         if files:
             self.transcribe_files(files)
         folders = [p for p in paths if p.is_dir()]
-        ready_items = [p for p in folders if (p / transcript.TRANSCRIPT).exists()]
+        ready_items = [p for p in folders if (p / transcript.TRANSCRIPT).exists() and not (p / catalog.ERROR).exists()]
         if ready_items and not self._confirm_again(ready_items):
             folders = [p for p in folders if p not in ready_items]
         for folder in folders:
@@ -585,14 +588,35 @@ class App(QObject):
         return answer == QMessageBox.StandardButton.Yes
 
     def transcribe_files(self, files: list[pathlib.Path]) -> None:
+        for file in files:
+            if file.suffix.lower() in media_archive.FORMATS:
+                self._index_archive(file)
+        files = [file for file in files if file.suffix.lower() not in media_archive.FORMATS]
+        if not files:
+            return
         params, delete_after = self._recognition_params()
         for file in files:
             self.jobs.take_file(file, self.settings.recordings, params, delete_after)
         self._refresh_window()
 
+    def _index_archive(self, file: pathlib.Path) -> None:
+        root = self.settings.recordings
+        project = self.window.project or ""
+
+        def finished(result: object) -> None:
+            self._refresh_window(always=True)
+            if isinstance(result, Exception):
+                QMessageBox.warning(self.window, file.name, failures.text(result))
+            else:
+                self.notify(file.name, tr("Recordings in archive: {n}. Select which ones to transcribe.", n=result))
+
+        run_in_background(self.list_pool, lambda: media_archive.index(file, root, project), finished)
+
     def _recognition_result(self, folder: pathlib.Path, result: object) -> None:
         if isinstance(result, transcript.JobBusy):
             self.notify(catalog.display_title(folder), str(result))
+        elif isinstance(result, (recognition.ModelNotDownloaded, local_engine.SpeakerModelError)):
+            self._missing_model(catalog.display_title(folder), str(result))
         elif isinstance(result, Exception):
             self.notify(
                 tr("Couldn't transcribe the meeting"),
@@ -612,6 +636,17 @@ class App(QObject):
             if folder in self._transcript_windows:
                 self._transcript_windows[folder].refresh()
         self._refresh_window()
+
+    def _missing_model(self, title: str, reason: str) -> None:
+        if self.window.isVisible() and not self.window.isMinimized():
+            self.window.show_recognition_error(title, reason)
+            return
+        self._notify_with_buttons(
+            title,
+            reason,
+            [("settings", tr("Open settings"))],
+            lambda answer: self.open_settings_section("распознавание") if answer == "settings" else None,
+        )
 
     def restore_interrupted(self) -> None:
         """Recordings cut off by closing the program or by a reboot are assembled and recognized."""

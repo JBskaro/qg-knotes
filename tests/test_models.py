@@ -481,6 +481,19 @@ class TestState(unittest.TestCase):
 
 
 class TestDownload(WithServer):
+    def test_speaker_repair_checks_content_even_when_size_matches(self):
+        data = b"valid speaker weights"
+        model = _model(self.file("voice.onnx", data, self.lay_out("/voice", data)))
+        models.download_all(self.folder, [model])
+        path = self.folder / model.id / "voice.onnx"
+        path.write_bytes(b"x" * len(data))
+        self.assertEqual(models.status(self.folder, model), models.DOWNLOADED)
+        models.repair_speakers(self.folder, [model], lambda *_: None, "")
+        self.assertEqual(path.read_bytes(), data)
+        with mock.patch.object(models, "_download_files") as fetch:
+            models.repair_speakers(self.folder, [model], lambda *_: None, "")
+            fetch.assert_not_called()
+
     def test_break_mid_file_and_resume(self):
         data = bytes(range(256)) * 1200
         file = self.file("model.onnx", data, self.lay_out("/model.onnx", data))

@@ -48,7 +48,7 @@ from knotes.meeting_rows import MeetingItem, Progress
 from knotes.ui.archive_results import ArchiveResults, Search
 from knotes.ui import tour
 from knotes.ui import style
-from knotes.ui.meeting_row import MeetingRow
+from knotes.ui.meeting_row import MeetingRow, RecognitionErrorDialog
 from knotes.ui.meetings_list import DAY_ROLE, MeetingsList
 from knotes.ui.page_motion import fade_in
 from knotes.ui.project_page import ProjectPage
@@ -56,7 +56,10 @@ from knotes.ui.projects_panel import ProjectsPanel, looks_menu, minutes_menu
 from knotes.ui.sidebar import STRIP_WIDTH, SidebarPanel
 from knotes.language import tr_key, tr
 
-RECORDING_FILES = tr_key("Записи встреч (*.mp4 *.mkv *.webm *.mov *.avi *.m4a *.mp3 *.wav *.ogg *.flac);;Все файлы (*)")
+RECORDING_FILES = tr_key(
+    "Записи и архивы (*.mp4 *.mkv *.webm *.mov *.avi *.m4a *.mp3 *.wav *.ogg *.flac *.aac *.wma *.zip *.7z *.rar);;"
+    "Все файлы (*)"
+)
 LEFT = "\ue76b"  # icon font arrow: hide the meeting list
 ALL_HIDDEN = frozenset({"проекты", "встречи"})  # reading at full width: sections as a strip, no list
 LIST_MIN_WIDTH = 250  # meeting titles stay readable
@@ -70,6 +73,7 @@ class MeetingsWindow(QWidget):
     recognize = Signal(list)  # list[pathlib.Path] - meetings from the list (folders or files)
     open_meeting = Signal(pathlib.Path)
     config = Signal()
+    speech_settings = Signal()
     help_page = Signal()
     notebook = Signal()
     summary = Signal()
@@ -241,11 +245,16 @@ class MeetingsWindow(QWidget):
         drop = QFrame()
         drop.setObjectName("бросить")
         icon = f'<span style=\'font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";\'>{style.UPLOAD}</span>&nbsp; '
-        text = QLabel(icon + tr("Drop a recording or <a href='file'>choose a file</a>"), drop)
+        text = QLabel(icon + tr("Drop or <a href='file'>choose a recording or archive</a>"), drop)
         text.setObjectName("второй_текст")
         text.setWordWrap(True)
         text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        text.setToolTip(tr("Video or audio of a meeting: mp4, mkv, webm, m4a, mp3 and others. The app transcribes it."))
+        text.setToolTip(
+            tr(
+                "Video and audio (mp4, mkv, mp3 and more). For ZIP, 7z and RAR, "
+                "choose recordings after adding the archive."
+            )
+        )
         text.linkActivated.connect(self.pick_files)
         QHBoxLayout(drop).addWidget(text)
         return drop
@@ -873,8 +882,16 @@ class MeetingsWindow(QWidget):
         kind = element.data(Qt.ItemDataRole.UserRole)
         line = MeetingRow(kind, self._project_looks.get(kind.meeting.project, {}).get("цвет"))
         line.action.connect(lambda: self._main_point(kind))
+        line.details.connect(lambda: self.show_recognition_error(kind.meeting.display_title, kind.meeting.error))
         line.menu.connect(lambda point: self._row_menu(element, point))
         return line
+
+    def show_recognition_error(self, title: str, reason: str) -> None:
+        if any(dialog.isVisible() for dialog in self.findChildren(RecognitionErrorDialog)):
+            return
+        dialog = RecognitionErrorDialog(self, title, reason)
+        dialog.accepted.connect(self.speech_settings.emit)
+        dialog.open()
 
     def _selected_items(self) -> list[MeetingItem]:
         if self.results.isVisible():

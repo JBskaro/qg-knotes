@@ -1,4 +1,5 @@
 {
+ "Transcription was interrupted. Retry to resume from the last saved part.": "Расшифровка прервалась. Нажмите «Повторить», чтобы продолжить с последнего сохранённого фрагмента.",
  "{minutes_count} min": "{minutes_count} мин",
  "{number} of {total}": "{number} из {total}",
  "{status}, {done_count} of {total}": "{status}, {done_count} из {total}",
@@ -118,6 +119,19 @@
  "Request copied. Paste it to your AI assistant (Claude Desktop and others): the minutes will appear here by themselves.": "Просьба скопирована. Вставьте ее помощнику ИИ (Claude Desktop и другие): протокол появится здесь сам.",
  "Meeting list": "Список встреч",
  "Show the meeting list  Ctrl+2": "Показать список встреч  Ctrl+2",
- "Video or audio of a meeting: mp4, mkv, webm, m4a, mp3 and others. The app transcribes it.": "Видео или звук встречи: mp4, mkv, webm, m4a, mp3 и другие. Программа их расшифрует.",
- "Drop a recording or <a href='file'>choose a file</a>": "Перетащите запись или <a href='file'>выберите файл</a>"
+ "Check speaker models": "Проверить модели собеседников",
+ "Checking speaker models…": "Проверяю файлы моделей собеседников…",
+ "Speaker model files are ready. Retry the meeting.": "Файлы моделей проверены. Нажмите «Повторить» у встречи.",
+ "Could not start speaker separation. In Speech recognition, click \"Check speaker models\" or turn off \"Tell speakers apart\", then retry the meeting.": "Не удалось запустить разделение по голосам. В разделе «Распознавание речи» нажмите «Проверить модели собеседников» или отключите «Различать собеседников». Затем нажмите «Повторить» у встречи.",
+ "The recording in the archive changed. Add the archive again.": "Запись внутри архива изменилась. Добавьте архив заново.",
+ "No supported recordings found in the archive.": "В архиве нет записей поддерживаемых форматов.",
+ "Failed to read the recording from the archive.": "Не удалось прочитать запись из архива. Проверьте целостность архива и наличие звуковой дорожки.",
+ "Archive not found. Restore it to its original location: {file}": "Архив не найден. Верните его на прежнее место: {file}",
+ "The archive has duplicate paths or too many recordings.": "В архиве совпадают полные пути записей или их больше 5000.",
+ "Install 7-Zip to read RAR and 7z archives. ZIP works without it.": "Для чтения RAR и 7z установите 7-Zip. ZIP работает без него.",
+ "Could not read the archive. Check that it is complete and not encrypted.": "Не удалось прочитать архив. Проверьте, что он скачан полностью и не зашифрован.",
+ "Password-protected archives are not supported.": "Архивы с паролем пока не поддерживаются.",
+ "Recordings in archive: {n}. Select which ones to transcribe.": "Записей в архиве: {n}. Выберите в списке, какие распознать.",
+ "Video and audio (mp4, mkv, mp3 and more). For ZIP, 7z and RAR, choose recordings after adding the archive.": "Видео и аудио (mp4, mkv, mp3 и другие). Из ZIP, 7z и RAR записи добавятся в список. Выберите, какие распознать.",
+ "Drop or <a href='file'>choose a recording or archive</a>": "Перетащите или <a href='file'>выберите запись или архив</a>"
 }

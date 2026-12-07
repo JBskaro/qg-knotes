@@ -463,6 +463,17 @@ class TestEngine(unittest.TestCase):
 
 
 class TestChild(unittest.TestCase):
+    def test_speaker_start_failure_is_not_reported_as_corruption(self):
+        so = mock.Mock()
+        so.OfflineSpeakerDiarization.side_effect = RuntimeError("failed to initialize")
+        with self.assertRaises(local_engine.SpeakerModelError) as failed:
+            local_engine._open_speakers(so, object())
+        self.assertIn("Проверить модели собеседников", str(failed.exception))
+        reply = {"ошибка": str(failed.exception), "разметка": True, "причина": "failed to initialize"}
+        with self.assertLogs(local_engine.log, "WARNING") as logged, self.assertRaises(local_engine.SpeakerModelError):
+            local_engine.parse([json.dumps(reply)])
+        self.assertIn("failed to initialize", logged.output[0])
+
     def _task_input(self) -> dict:
         return local_engine._task_input(pathlib.Path("встреча/собеседники.flac"), MODEL, DIARIZATION)
 

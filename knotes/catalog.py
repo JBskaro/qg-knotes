@@ -62,6 +62,7 @@ class Meeting:
     import_hash: str = ""
     import_path: str = ""
     import_stamp: tuple = ()
+    archived_media: bool = False
     speech_costs: dict[str, float] = dataclasses.field(default_factory=dict)
     minutes_currency: str = "USD"
 
@@ -216,6 +217,7 @@ def meeting(folder: pathlib.Path) -> Meeting | None:
         project=given.get("проект", ""),
         started=folder_date(folder, given, source),
         import_path=source,
+        archived_media=bool(source and given.get("архив")),
         import_hash=given.get("версия_источника", ""),
         import_stamp=tuple(stamp) if isinstance(stamp, list) else (),
     )
@@ -399,6 +401,8 @@ def summary(meeting_: Meeting) -> str:
     if meeting_.status == FILE:
         return language.tr("video") if meeting_.folder.suffix.lower() in VIDEO else language.tr("audio")
     parts = [meeting_.date.strftime("%H:%M")]
+    if meeting_.archived_media:
+        parts.append(pathlib.Path(meeting_.import_path).name)
     if meeting_.seconds:
         parts.append(duration(meeting_.seconds))
     if meeting_.participant_count:

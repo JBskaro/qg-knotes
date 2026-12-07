@@ -4,7 +4,7 @@
 
 import logging
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Qt
+from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Qt, Slot
 from PySide6.QtWidgets import QFormLayout, QLabel, QPushButton, QWidget
 
 from knotes import failures, models, settings
@@ -27,8 +27,9 @@ class LocalModelRows(QObject):
     def __init__(self, editor: Editor, speech: ConnectionBlock, page: QWidget):
         super().__init__(page)
         self._editor, self._speech, self._page = editor, speech, page
-        self._models_window: ModelsWindow | None = None  # one per settings window: a started download shows again
+        self._models_window: ModelsWindow | None = None
         self._diarization_job: ModelDownload | None = None
+        self._checking_speakers = False
         self._model_files = QFileSystemWatcher(self)
         self._status_update = QTimer(self, singleShot=True, interval=100)
         self._model_files.directoryChanged.connect(lambda _folder: self._status_update.start())
@@ -42,13 +43,15 @@ class LocalModelRows(QObject):
         self.device = editor.segments([(False, tr("Processor (CPU)")), (True, tr("Graphics card (GPU)"))], "local_gpu")
         diarization = editor.switch("speaker_diarization")
         diarization.toggled.connect(self.enable_diarization)
+        self.repair = QPushButton(tr("Check speaker models"))
+        self.repair.clicked.connect(lambda: self.enable_diarization(True, verify=True))
         self.diarization_status = QLabel()
         self.diarization_status.setWordWrap(True)
         self.diarization_status.hide()
         self.rows = [
             row(self.model_label, self.download, self.switch_to),
             self.device,
-            column(row(diarization), self.diarization_status),
+            column(row(diarization, self.repair), self.diarization_status),
         ]
 
     def into_form(self, form_layout: QFormLayout) -> None:
@@ -117,21 +120,30 @@ class LocalModelRows(QObject):
             size=models.size_text(size).replace(" ", " "),
         )  # number and unit on one line
 
-    def enable_diarization(self, on: bool) -> None:
+    def enable_diarization(self, on: bool, *, verify: bool = False) -> None:
         """Turned on: missing speaker diarization models (about 32 MB) download at once, with progress next to the
         switch; then a meeting is recognized without internet."""
         folder = settings.models_folder()
-        need = [m for m in models.service_items(folder, True) if models.status(folder, m) != models.DOWNLOADED]
+        helpers = models.service_items(folder, True)
+        need = (
+            [m for m in helpers if m.kind in ("pyannote", "speaker_embedding")]
+            if verify
+            else [m for m in helpers if models.status(folder, m) != models.DOWNLOADED]
+        )
         if not on or not need or not self._speech.local_engine:
             return
+        self._checking_speakers = verify
+        self.repair.setEnabled(False)
         self._show_diarization_progress(0, 0)
+        if verify:
+            self.diarization_status.setText(tr("Checking speaker models…"))
         if self._diarization_job is not None:
             self._diarization_job.unfollow(self, self._show_diarization_progress, self._diarization_finished)
         # the download outlives the settings: leaving them does not cut it off
         self._diarization_job = job = download(need, tr("the models for telling speakers apart"))
         job.follow(self, self._show_diarization_progress, self._diarization_finished)
         if not job.running:
-            job.start(folder, need, self._editor.settings.models_mirror)
+            job.start(folder, need, self._editor.settings.models_mirror, verify=verify)
 
     def _show_diarization_progress(self, downloaded_count: int, total: int) -> None:
         style.restyle(self.diarization_status, "тихий_текст")
@@ -145,8 +157,10 @@ class LocalModelRows(QObject):
         self.diarization_status.show()
 
     def _diarization_finished(self, result: object) -> None:
+        self.repair.setEnabled(True)
         if result is None:
-            self.diarization_status.hide()
+            self.diarization_status.setVisible(self._checking_speakers)
+            self.diarization_status.setText(tr("Speaker model files are ready. Retry the meeting."))
             return
         log.warning("diarization models did not download: %s", result)
         style.restyle(self.diarization_status, "ошибка_текст")
@@ -163,11 +177,21 @@ class LocalModelRows(QObject):
         self.refresh()  # a download may have completed before the file notification reaches the settings
         config = self._editor.settings
         if self._models_window is None:
-            self._models_window = ModelsWindow(
-                settings.models_folder(), config.models_mirror, config.language, self._page
+            owner = self._page.window()
+            self._models_window = owner.findChild(ModelsWindow) or ModelsWindow(
+                settings.models_folder(), config.models_mirror, config.language, owner
             )
-            self._models_window.chosen.connect(self._speech.set_model)
-            self._models_window.chosen.connect(lambda _id: self.refresh())
+            self._models_window.chosen.connect(self._choose_model)
             self._models_window.edited.connect(self.refresh)
-            self._models_window.mirror_changed.connect(lambda address: self._editor.change(models_mirror=address))
+            self._models_window.mirror_changed.connect(self._change_mirror)
         self._models_window.open_view(self._speech.chosen_model, config.speaker_diarization, download)
+
+    @Slot(str)
+    def _choose_model(self, model: str) -> None:
+        if self._speech.local_engine:
+            self._speech.set_model(model)
+            self.refresh()
+
+    @Slot(str)
+    def _change_mirror(self, address: str) -> None:
+        self._editor.change(models_mirror=address)

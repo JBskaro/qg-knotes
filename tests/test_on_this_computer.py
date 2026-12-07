@@ -123,7 +123,7 @@ class TestLocalRecognition(unittest.TestCase):
         track = self.meeting / "собеседники.flac"
         with (
             mock.patch.object(models, "fetch_missing") as fetch_missing,
-            self.assertRaisesRegex(providers.ProviderError, "не скачана"),
+            self.assertRaisesRegex(recognition.ModelNotDownloaded, "не скачана"),
         ):
             recognition.recognize_track(track, 4, self.params)
         fetch_missing.assert_not_called()

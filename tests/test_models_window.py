@@ -9,7 +9,8 @@ import threading
 import unittest
 from unittest import mock
 
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QRadioButton
+from PySide6.QtCore import QEvent
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QRadioButton, QWidget
 
 from knotes import models, providers
 from knotes import settings
@@ -210,16 +211,50 @@ class TestModelsWindow(unittest.TestCase):
 
     def test_close_during_download_and_exit(self):
         window = self.window()
-        cancel = window._cancels["x"] = threading.Event()
-        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
-            window.done(0)
-        self.assertFalse(cancel.is_set())
-        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-            window.done(0)
-        self.assertTrue(cancel.is_set())  # .part stays for resuming
+        with mock.patch.object(models_window, "run_in_background"):
+            window._start(self.from_site)
+        cancel = window._cancels[self.from_site.id]
+        self.assertEqual(window._done.text(), "Свернуть")
+        with mock.patch.object(QMessageBox, "question") as question:
+            for hide in (window._done.click, window.reject, window.close):
+                window.show()
+                hide()
+                self.assertFalse(window.isVisible())
+                self.assertFalse(cancel.is_set())
+            question.assert_not_called()
+        _press(window._download, "Zipformer", "Отмена")
+        self.assertTrue(cancel.is_set())
         another = window._cancels["y"] = threading.Event()
         window._stop_all()  # exiting the program
         self.assertTrue(another.is_set())
+
+    def test_download_outlives_settings_and_resumes_in_same_picker(self):
+        owner = QWidget()
+        self.addCleanup(owner.deleteLater)
+        config = settings.Settings(provider=providers.LOCAL, speaker_diarization=False)
+        page = settings_window.SettingsWindow(config)
+        page.setParent(owner)
+        rows = page.recognition.local_model
+        rows.pick_model()
+        picker = rows._models_window
+        with mock.patch.object(models_window, "run_in_background") as queue:
+            rows.pick_model(download=True)
+            _, work, finish = queue.call_args.args
+            picker._show_progress(self.catalog[0].id, 10, 100)
+            picker.reject()
+            page.deleteLater()
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+            new_page = settings_window.SettingsWindow(config)
+            new_page.setParent(owner)
+            current = new_page.recognition.local_model
+            current.pick_model(download=True)
+            self.assertIs(current._models_window, picker)
+            bar = picker._progress_bars[self.catalog[0].id][0]
+            self.assertEqual(bar.value() / bar.maximum(), 0.1)
+            queue.assert_called_once()
+            finish(work())
+        self.assertTrue(current.download.isHidden())
+        self.assertEqual(picker._done.text(), "Готово")
 
     def test_settings_model_row_and_choice_kept(self):
         window = settings_window.SettingsWindow(settings.Settings(provider=providers.LOCAL))
@@ -287,6 +322,16 @@ class TestModelsWindow(unittest.TestCase):
         models.download_all.reset_mock()
         local_model.enable_diarization(True)
         models.download_all.assert_not_called()  # already downloaded
+
+    def test_repair_verifies_only_the_two_speaker_models(self):
+        window = settings_window.SettingsWindow(settings.Settings(provider=providers.LOCAL))
+        self.addCleanup(window.deleteLater)
+        rows = window.recognition.local_model
+        with mock.patch.object(models, "repair_speakers") as repair:
+            rows.repair.click()
+        self.assertEqual([m.kind for m in repair.call_args.args[1]], ["pyannote", "speaker_embedding"])
+        self.assertTrue(rows.repair.isEnabled())
+        self.assertIn("Повторить", rows.diarization_status.text())
 
 
 if __name__ == "__main__":

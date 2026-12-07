@@ -26,7 +26,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from knotes import catalog, local_engine, models, providers, transcript, system
+from knotes import archive_stream, catalog, local_engine, media_archive, models, providers, transcript, system
 from knotes import settings
 from knotes import vocabulary as vocab
 from knotes import spending
@@ -327,12 +327,16 @@ def _fetch_missing(none_: list[models.Model], params_: Params) -> None:
         raise providers.ProviderError(tr(NO_SERVICE_MODELS, size=size, reason=error)) from error
 
 
+class ModelNotDownloaded(providers.ProviderError):
+    """The user can resolve this by choosing or downloading a speech model."""
+
+
 def _local_models(params_: Params) -> tuple[models.Model, dict[str, pathlib.Path]]:
     """The main model (not downloaded: refused at once) and the helper model files by their kind."""
     folder = params_.models_folder
     model = models.find(params_.final_model, folder)
     if models.status(folder, model) != models.DOWNLOADED:
-        raise providers.ProviderError(tr(local_engine.NOT_DOWNLOADED, title=tr(model.title)))
+        raise ModelNotDownloaded(tr(local_engine.NOT_DOWNLOADED, title=tr(model.title)))
     service_items = models.service_items(folder, params_.diarization)
     if none_ := [m for m in service_items if models.status(folder, m) != models.DOWNLOADED]:
         _fetch_missing(none_, params_)
@@ -615,15 +619,38 @@ def import_track(file: pathlib.Path, folder: pathlib.Path) -> pathlib.Path:
     shared_track = folder / "общая.flac"
     with transcript.locked(shared_track):
         if not shared_track.exists():
-            working = folder / "общая.flac.tmp"
-            try:
-                _convert_source(file, working)
-                if catalog.fingerprint(file) != catalog.properties(folder).get("версия_источника"):
-                    raise OSError(tr("The source recording changed during import. Import it again."))
-                transcript.replace(working, shared_track)
-            finally:
-                working.unlink(missing_ok=True)
+            _publish_track(file, shared_track, catalog.properties(folder).get("версия_источника"))
     return folder
+
+
+def _publish_track(file: pathlib.Path, track: pathlib.Path, signature: str | None) -> None:
+    working = track.with_suffix(".flac.tmp")
+    try:
+        _convert_source(file, working)
+        if catalog.fingerprint(file) != signature:
+            raise OSError(tr("The source recording changed during import. Import it again."))
+        transcript.replace(working, track)
+    finally:
+        working.unlink(missing_ok=True)
+
+
+def retry_import(folder: pathlib.Path) -> None:
+    """Resume a failed conversion only while there is no audio or recognition result to replace."""
+    marker = folder / SOURCE
+    if not marker.is_file() or not (folder / catalog.ERROR).is_file():
+        return
+    track = folder / "общая.flac"
+    with transcript.locked(track):
+        existing = (TRANSCRIPT, transcript.PHRASES, ANSWERS, PARTS, *(f"{name}.flac" for name in TRACKS))
+        if any((folder / name).exists() for name in existing):
+            return
+        file = pathlib.Path(marker.read_text(encoding="utf-8").strip())
+        if not file.is_absolute() or file.suffix.lower() not in catalog.RECORDING_FILES:
+            return
+        stamp = catalog.source_stamp(file.stat())
+        signature = catalog.fingerprint(file)
+        _publish_track(file, track, signature)
+        catalog.set_(folder, версия_источника=signature, метка_источника=stamp)
 
 
 def _notes(tracks: list[str], levels: dict[str, tuple | None]) -> list[str]:
@@ -734,7 +761,18 @@ def process(
     payment(model, amount) also runs after each request: the spending is recorded even if the next request fails.
     """
     with transcript.exclusive_job(folder / ".распознавание.lock"):
-        return _process(folder, params_, again, progress, payment)
+        marker = folder / SOURCE
+        if marker.is_file() and not (folder / "общая.flac").exists():
+            source = pathlib.Path(marker.read_text(encoding="utf-8").strip())
+            if source.suffix.lower() in media_archive.FORMATS:
+                archive_stream.prepare(source, folder, SAMPLE_RATE)
+        restarting = again and (folder / TRANSCRIPT).exists()
+        if restarting:
+            catalog.mark_error(folder, tr("Transcription was interrupted. Retry to resume from the last saved part."))
+        result = _process(folder, params_, again, progress, payment)
+        if restarting:
+            catalog.clear_error(folder)
+        return result
 
 
 def _speech_costs(answers: dict) -> dict:

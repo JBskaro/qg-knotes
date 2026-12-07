@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.23.5 - 2026-12-07
+
+- Bundle ONNX Runtime DirectML 1.20.1 to load the pyannote speaker model that requires opset 19.
+- Resume interrupted re-transcriptions without resending tracks or chunks whose responses were saved.
+- List recordings from ZIP, 7z and RAR archives and transcribe selected entries without extracting videos to disk. RAR and 7z require 7-Zip.
+- Retry incomplete MP4 imports in the original meeting once the download has finished.
+- Open and copy transcription errors from the meeting list, with a shortcut to speech settings.
+- Verify and repair speaker models separately. Keep model downloads running when the picker closes.
+
 ## 0.23.4 - 2026-11-25
 
 - Rename a note directly in the notebook list by double-clicking its title, pressing F2, or choosing Rename from its menu.

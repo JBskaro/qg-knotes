@@ -3,7 +3,17 @@
 
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QPalette, QResizeEvent
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from knotes import catalog
 from knotes.meeting_rows import MeetingItem
@@ -11,10 +21,40 @@ from knotes.ui import style
 from knotes.language import tr
 
 
+class RecognitionErrorDialog(QDialog):
+    def __init__(self, parent: QWidget, title: str, reason: str):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(tr("Couldn't transcribe the meeting"))
+        layout = QVBoxLayout(self)
+        heading = QLabel(title)
+        heading.setTextFormat(Qt.TextFormat.PlainText)
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        details.setPlainText(reason)
+        layout.addWidget(details)
+        buttons = QHBoxLayout()
+        copy = QPushButton(tr("Copy"))
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(reason))
+        buttons.addWidget(copy)
+        buttons.addStretch()
+        close = QPushButton(tr("Close"))
+        close.clicked.connect(self.reject)
+        buttons.addWidget(close)
+        settings = QPushButton(tr("Open settings"))
+        settings.clicked.connect(self.accept)
+        buttons.addWidget(settings)
+        layout.addLayout(buttons)
+        self.resize(480, 210)
+
+
 class MeetingRow(QWidget):
     """A meeting in the list: title and project, summary, state, main action, the "…" menu."""
 
     action = Signal()
+    details = Signal()
     menu = Signal(QPoint)
 
     def __init__(self, kind: MeetingItem, project_color: int | None = None):
@@ -33,7 +73,13 @@ class MeetingRow(QWidget):
             or (v.status != catalog.READY and not kind.recognizable)
         ):  # "Ready" and "Transcribe" speak for themselves
             text, color = kind.status
-            status = QLabel(text)
+            status: QLabel | QPushButton
+            if v.error and not kind.occupied:
+                status = QPushButton(text + " ›")
+                status.setCursor(Qt.CursorShape.PointingHandCursor)
+                status.clicked.connect(self.details.emit)
+            else:
+                status = QLabel(text)
             status.setStyleSheet(style.chip(color))
             status.setToolTip(style.plain_tooltip(v.error))
             row.addWidget(status, 0, Qt.AlignmentFlag.AlignVCenter)

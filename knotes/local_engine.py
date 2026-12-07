@@ -74,6 +74,10 @@ DIARIZATION = tr_key("Разметка говорящих")
 log = logging.getLogger(__name__)
 
 
+class SpeakerModelError(providers.ProviderError):
+    """The speaker models could not be initialized. The speech model may still work."""
+
+
 class Cancelled(providers.ProviderError):
     """Recognition was stopped: the engine process is terminated."""
 
@@ -221,6 +225,21 @@ def _diarization_settings(so: object, diarization: Diarization, thread_count: in
     )
 
 
+def _open_speakers(so: object, config: object) -> object:
+    try:
+        return so.OfflineSpeakerDiarization(config)
+    except (RuntimeError, MemoryError, ValueError) as error:
+        log.warning("speaker model initialization failed: %s", error)
+        if _shortage(error):
+            raise providers.ProviderError(tr(MEMORY)) from error
+        raise SpeakerModelError(
+            tr(
+                'Could not start speaker separation. In Speech recognition, click "Check speaker models" '
+                'or turn off "Tell speakers apart", then retry the meeting.'
+            )
+        ) from error
+
+
 def _sherpa() -> object:
     import sherpa_onnx  # here, not at the top: onnxruntime loads only in the engine process
 
@@ -274,9 +293,7 @@ class Engine:
                 self.recognizer = _open_item(lambda: open_view(**arguments, provider="cpu"), model.title, model.custom)
         else:
             self.recognizer = _open_item(lambda: open_view(**arguments), model.title, model.custom)
-        self.diarizer = (
-            _open_item(lambda: so.OfflineSpeakerDiarization(config), tr(DIARIZATION)) if diarization else None
-        )
+        self.diarizer = _open_speakers(so, config) if diarization else None
 
     def _speech(self, audio: np.ndarray) -> Iterator[tuple[int, int]]:
         """Speech segments (start, length) in samples as they become ready."""
@@ -414,6 +431,9 @@ def _run(job: dict, write_text: Callable[[dict], None], loaded: _Loaded) -> int:
             "модель": model.id_,
             "секунд": round(time.monotonic() - started, 2),
         }
+    except SpeakerModelError as error:
+        write_text({"ошибка": str(error), "разметка": True, "причина": str(error.__cause__ or "")[:1500]})
+        return 1
     except providers.ProviderError as error:
         write_text({"ошибка": str(error)})
         return 1
@@ -475,6 +495,10 @@ def parse(lines: Iterable[bytes | str], progress: Callable[[int, int], None] | N
         if "ход" in recording and progress:
             progress(*recording["ход"])
         elif "ошибка" in recording:
+            if recording.get("разметка"):
+                if reason := recording.get("причина"):
+                    log.warning("speaker model initialization failed: %s", reason)
+                raise SpeakerModelError(recording["ошибка"])
             raise providers.ProviderError(recording["ошибка"])
         elif "ответ" in recording:
             return recording["ответ"]
