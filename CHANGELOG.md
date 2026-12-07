@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.23.6 - 2026-12-07
+
+- Restore the retry action after a power loss during media import or transcription, even without an error file.
+- Retry directly from the open meeting and reuse previously saved transcription responses.
+- Show the available version and download progress in the sidebar, with release notes before installation.
+
 ## 0.23.5 - 2026-12-07
 
 - Bundle ONNX Runtime DirectML 1.20.1 to load the pyannote speaker model that requires opset 19.
