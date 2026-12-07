@@ -7,6 +7,7 @@ import datetime
 import hashlib
 import os
 import pathlib
+import stat
 import subprocess
 import zipfile
 from collections.abc import Iterator
@@ -40,12 +41,15 @@ def _external(file: pathlib.Path) -> Iterator[Member]:
         [_seven_zip(), "l", "-slt", "-ba", "-sccUTF-8", "--", str(file)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
+        timeout=60,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     if result.returncode:
         raise providers.ProviderError(tr("Could not read the archive. Check that it is complete and not encrypted."))
     for block in result.stdout.decode("utf-8-sig").replace("\r\n", "\n").split("\n\n"):
         fields = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
+        if fields.get("Symbolic Link") or fields.get("Hard Link"):
+            continue
         if fields.get("Encrypted") == "+":
             raise providers.ProviderError(tr("Password-protected archives are not supported."))
         if fields.get("Path") and fields.get("Size", "").isdigit() and not fields.get("Attributes", "").startswith("D"):
@@ -60,7 +64,7 @@ def _members(file: pathlib.Path) -> Iterator[Member]:
         for item in archive.infolist():
             if item.flag_bits & 1:
                 raise providers.ProviderError(tr("Password-protected archives are not supported."))
-            if not item.is_dir():
+            if not item.is_dir() and not stat.S_ISLNK(item.external_attr >> 16) and "\x00" not in item.orig_filename:
                 yield Member(item.filename, item.file_size, f"{item.CRC:08X}")
 
 
@@ -72,13 +76,19 @@ def recordings(file: pathlib.Path) -> list[Member]:
             path = pathlib.PureWindowsPath(member.name)
             if path.suffix.lower() not in catalog.RECORDING_FILES or not member.size:
                 continue
-            if path.anchor or ".." in path.parts or ":" in member.name or member.name.startswith("@"):
+            if (
+                not member.name.isprintable()
+                or path.anchor
+                or ".." in path.parts
+                or ":" in member.name
+                or member.name.startswith("@")
+            ):
                 continue
             if path in names or len(entries) >= MAX_RECORDINGS:
                 raise providers.ProviderError(tr("The archive has duplicate paths or too many recordings."))
             names.add(path)
             entries.append(member)
-    except (zipfile.BadZipFile, UnicodeError, ValueError) as error:
+    except (subprocess.TimeoutExpired, zipfile.BadZipFile, UnicodeError, ValueError) as error:
         raise providers.ProviderError(
             tr("Could not read the archive. Check that it is complete and not encrypted.")
         ) from error

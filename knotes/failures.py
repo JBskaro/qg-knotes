@@ -7,11 +7,15 @@ Details (stack trace, codes) go to the app log; windows and messages show only t
 import errno
 import subprocess
 
-from knotes import providers, transcript
+from knotes import providers, security, transcript
 from knotes.language import tr
 
 
 def text(error: BaseException) -> str:
+    return security.redact(_message(error))
+
+
+def _message(error: BaseException) -> str:
     if isinstance(error, (providers.ProviderError, transcript.Busy)):
         return str(error)
     if isinstance(error, subprocess.CalledProcessError):

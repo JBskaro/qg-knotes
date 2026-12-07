@@ -34,7 +34,9 @@ def keys() -> list[str]:
         errors="replace",
         check=False,
     )
-    return result.stdout.split()
+    if result.returncode not in (0, 1):
+        raise RuntimeError("Git could not scan the repository for secrets")
+    return result.stdout.splitlines()
 
 
 def main() -> int:

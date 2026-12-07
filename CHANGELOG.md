@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.23.7 - 2026-12-07
+
+- Restrict media imports to the selected format and skip unsafe archive entries.
+- Reject ambiguous server addresses and prevent curl from expanding one request into several.
+- Remove credentials and private calendar links from new diagnostics.
+- Fail closed on repository scan errors and check pinned Python and NuGet packages against OSV.
+
 ## 0.23.6 - 2026-12-07
 
 - Restore the retry action after a power loss during media import or transcription, even without an error file.

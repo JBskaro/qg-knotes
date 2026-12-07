@@ -12,7 +12,7 @@ import os
 import pathlib
 import time
 
-from knotes import disk_names, language, screen, transcript
+from knotes import disk_names, language, screen, security, transcript
 
 log = logging.getLogger(__name__)
 ERROR = "ошибка.txt"
@@ -514,7 +514,7 @@ def clear_audio(meetings: list[Meeting], days_count: int, now: float | None = No
 
 
 def mark_error(folder: pathlib.Path, text: str) -> None:
-    transcript.write_text(folder / ERROR, text)
+    transcript.write_text(folder / ERROR, security.redact(text))
 
 
 def clear_error(folder: pathlib.Path) -> None:

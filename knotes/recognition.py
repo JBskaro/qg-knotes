@@ -550,7 +550,27 @@ def _collect(words: dict[str, list[dict]], levels: dict[str, tuple | None]) -> l
 
 
 def _convert_source(file: pathlib.Path, target: pathlib.Path) -> None:
-    _ffmpeg("-y", "-i", str(file), "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "flac", str(target))
+    suffix = file.suffix.lower()
+    if suffix not in catalog.RECORDING_FILES:
+        raise ValueError(suffix)
+    demux = archive_stream.DEMUX.get(suffix, suffix[1:])
+    _ffmpeg(
+        "-y",
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        demux,
+        "-i",
+        str(file),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(SAMPLE_RATE),
+        "-f",
+        "flac",
+        str(target),
+    )
 
 
 def _same_import(folder: pathlib.Path, file: pathlib.Path, signature: str) -> bool:

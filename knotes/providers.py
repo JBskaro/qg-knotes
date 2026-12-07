@@ -11,7 +11,6 @@ Requests go through Windows curl: Cloudflare in front of OpenRouter answers 403 
 import base64
 import dataclasses
 import functools
-import ipaddress
 import json
 import logging
 import pathlib
@@ -23,7 +22,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
-from knotes import disk_names
+from knotes import disk_names, security
 from knotes.language import tr, tr_key
 
 CURL = r"C:\Windows\System32\curl.exe"
@@ -221,7 +220,7 @@ def connection_args(address: str) -> list[str]:
     only to https), connect timeout and the Windows proxy. curl for Windows does not read the proxy from Windows
     settings, urllib gives the address; with the Windows account (NTLM, Kerberos) curl signs in by itself:
     --proxy-user ":"."""
-    link = ["--proto-redir", "=https", "--connect-timeout", str(CONNECT_TIMEOUT_S)]
+    link = ["--globoff", "--proto-redir", "=https", "--connect-timeout", str(CONNECT_TIMEOUT_S)]
     if not address.lower().startswith("https://"):
         return ["--proto", "=https,http", *link, "--noproxy", "*"]
     proxy = urllib.request.getproxies().get("https", "")
@@ -282,9 +281,9 @@ def _curl(
         raise ProviderError(
             tr("The key or link contains a quote, space or line break: check that you copied it whole and nothing else")
         )
-    host = urllib.parse.urlsplit(address).hostname or ""
-    if insecure_address(address) or not host:
-        raise ProviderError(tr(PLAIN_KEY, address=host if secret_address else address))
+    host, local = security.server(address)
+    if not host or not (local or address.lower().startswith("https://")):
+        raise ProviderError(tr(PLAIN_KEY, address=host or "…"))
     tick = stop_on(cancel)
     tick()
     config_text = f'header = "Authorization: Bearer {key}"\n' if key else ""  # an own server does not always need a key
@@ -310,7 +309,21 @@ def _curl(
     if code:  # an address with a secret puts only the server in the error text: it goes to the log
         raise link(code, messages.decode("utf-8", "replace"), f"https://{host}" if secret_address else address)
     text, http_code = output.decode("utf-8", "replace").rsplit("\n", 1)
-    return int(http_code), text
+    status = int(http_code)
+    if status != 200:
+        if secret_address:
+            return status, ""
+        if key:
+            text = _safe_error(text, key)
+    return status, text
+
+
+def _safe_error(text: str, key: str) -> str:
+    try:
+        decoded = json.loads(text)
+    except ValueError:
+        return text.replace(key, "[…]")
+    return json.dumps(decoded, ensure_ascii=False).replace(key, "[…]")
 
 
 def link(code: int, error: str, address: str) -> ProviderError:
@@ -345,7 +358,7 @@ def _failure(title: str, code: int, text: str, what: str = REFUSED) -> ProviderE
         return TemporaryError(
             tr("{title} has a temporary failure (code {code}). Try again later.", title=title, code=code)
         )
-    return ProviderError(tr(what, title=title, reason=_reason(text)))
+    return ProviderError(tr(what, title=title, reason=security.redact(_reason(text))))
 
 
 def _json(text: str, title: str) -> dict:
@@ -406,29 +419,16 @@ def _send(provider: Provider, key: str, request: Request) -> tuple[int, str]:
 
 
 def insecure_address(address: str) -> bool:
-    """http to another computer, or an address without https:// and a server (curl would pick http itself): the key
-    and audio would go over the network in the clear. This computer and the local network (10.*, 172.16-31.*,
-    192.168.*, a name without a dot or .local/.lan) are allowed: an own speech recognition server usually runs there.
-    An empty address is not set yet: no warning."""
     if not address.strip():
         return False
-    parsed = urllib.parse.urlsplit(address.strip())
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme.lower() not in ("http", "https") or not host:
-        return True
-    if parsed.scheme.lower() == "https":
-        return False
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return "." in host and not host.endswith((".local", ".lan", ".home", ".localhost"))
-    return not (ip.is_loopback or ip.is_private or ip.is_link_local)
+    host, local = security.server(address)
+    return not host or not (local or address.lower().startswith("https://"))
 
 
 def _check_address(address: str, failure: str) -> None:
     """failure is the text for an address without https: PLAIN_RECORDING or PLAIN_TRANSCRIPT."""
     if insecure_address(address):
-        raise ProviderError(tr(failure, address=address))
+        raise ProviderError(tr(failure, address=security.server(address)[0] or "…"))
 
 
 def fetch_secret(address: str, title: str) -> str:
@@ -444,7 +444,7 @@ def fetch_secret(address: str, title: str) -> str:
         secret_address=True,
     )
     if code != 200:
-        raise _failure(title, code, text, NO_DATA)
+        raise _failure(title, code, "", NO_DATA)
     return text
 
 
