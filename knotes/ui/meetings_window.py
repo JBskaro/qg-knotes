@@ -245,7 +245,7 @@ class MeetingsWindow(QWidget):
         drop = QFrame()
         drop.setObjectName("бросить")
         icon = f'<span style=\'font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";\'>{style.UPLOAD}</span>&nbsp; '
-        text = QLabel(icon + tr("Drop a recording or archive, or <a href='file'>choose a file</a>"), drop)
+        text = QLabel(icon + tr("Drop or <a href='file'>choose a recording or archive</a>"), drop)
         text.setObjectName("второй_текст")
         text.setWordWrap(True)
         text.setAlignment(Qt.AlignmentFlag.AlignCenter)

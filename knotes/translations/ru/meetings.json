@@ -133,5 +133,5 @@
  "Password-protected archives are not supported.": "Архивы с паролем пока не поддерживаются.",
  "Recordings in archive: {n}. Select which ones to transcribe.": "Записей в архиве: {n}. Выберите в списке, какие распознать.",
  "Video and audio (mp4, mkv, mp3 and more). For ZIP, 7z and RAR, choose recordings after adding the archive.": "Видео и аудио (mp4, mkv, mp3 и другие). Из ZIP, 7z и RAR записи добавятся в список. Выберите, какие распознать.",
- "Drop a recording or archive, or <a href='file'>choose a file</a>": "Перетащите запись или архив либо <a href='file'>выберите файл</a>"
+ "Drop or <a href='file'>choose a recording or archive</a>": "Перетащите или <a href='file'>выберите запись или архив</a>"
 }
