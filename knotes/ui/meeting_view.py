@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from knotes import notes, catalog, export, failures, meeting_list, player, transcript, screen, system
 from knotes.export import participant_caption
+from knotes.meeting_rows import MeetingItem
 from knotes.ui import export_dialog, style
 from knotes.ui.notepad import Notepad
 from knotes.ui.minutes_view import MinutesView
@@ -410,6 +411,10 @@ class MeetingView(QWidget):
         header.addLayout(top)
         header.addLayout(details)
         header.addWidget(self.problem)
+        self.transcribe_button = QPushButton()
+        self.transcribe_button.setObjectName("главная")
+        self.transcribe_button.clicked.connect(lambda: self.recognize.emit(self.folder))
+        header.addWidget(self.transcribe_button, 0, Qt.AlignmentFlag.AlignLeft)
         return header
 
     def _search_panel(self) -> QHBoxLayout:
@@ -480,10 +485,26 @@ class MeetingView(QWidget):
 
     # --- contents -------------------------------------------------------------------------------------------
 
+    def transcription_state(self, item: MeetingItem | None) -> None:
+        button = self.transcribe_button
+        if not item or item.meeting.status == catalog.READY:
+            button.hide()
+            return
+        if item.occupied:
+            button.setText(item.occupied.caption)
+        else:
+            button.setText(
+                tr("Retry transcription") if item.meeting.status == catalog.RECOGNITION_ERROR else tr("Transcribe")
+            )
+        button.setToolTip(style.plain_tooltip(item.meeting.error))
+        button.setEnabled(item.recognizable)
+        button.setVisible(item.recognizable or item.occupied == meeting_list.Busy.TRANSCRIBING)
+
     def refresh(self) -> None:
         """Everything anew: after a rename, an edit, a repeated transcription. The transcript is built when its tab
         is shown, and again only when its files changed."""
         meeting = catalog.meeting(self.folder)
+        self.transcription_state(MeetingItem(meeting) if meeting else None)
         self.window().setWindowTitle(f"{catalog.display_title(self.folder)} - {style.NAME}")
         self.title.setText(catalog.display_title(self.folder))
         self.title.setCursorPosition(0)  # a title longer than the field shows its beginning

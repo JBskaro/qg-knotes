@@ -277,6 +277,27 @@ class TestMeetingTab(unittest.TestCase):
             )
         return folder
 
+    def test_interrupted_transcription_can_be_retried_in_the_open_meeting(self):
+        folder = self._meeting("2026-10-27_12-00", transcribed=False)
+        (folder / transcript.RECOGNITION_LOCK).touch()
+        view = self.program.open_meeting(folder)
+        button = view.transcribe_button
+        self.assertFalse(button.isHidden())
+        self.assertEqual(button.text(), "Повторить расшифровку")
+        with mock.patch.object(self.program, "recognize") as recognize:
+            button.click()
+            recognize.assert_called_once_with(folder, again=False)
+            meetings = catalog.list_(folder.parent)
+            self.program.window.show_meetings(meetings, {folder: Busy.TRANSCRIBING}, {}, None)
+            self.assertFalse(button.isEnabled())
+            button.click()
+            recognize.assert_called_once()
+            self.program.window.show_meetings(meetings, {}, {}, None)
+            self.assertTrue(button.isEnabled())
+        transcript.save(folder, [], {"длительность": 5, "провайдер": "Local", "стоимость": 0}, [])
+        view.refresh()
+        self.assertTrue(button.isHidden())
+
     def test_next_meeting_opens_on_the_tab_of_the_previous_one(self):
         """The notes stay the notes when another meeting is chosen, the transcript stays the transcript; a meeting
         not transcribed yet has no transcript and opens on the minutes, where it says so; the next transcribed one

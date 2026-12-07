@@ -48,9 +48,8 @@ class Jobs(QObject):
     def recognize(
         self, folder: pathlib.Path, params: recognition.Params, again: bool = False, delete_after: bool = False
     ) -> bool:
-        """delete_after: the audio goes once the transcript is ready. False: the meeting is being transcribed
-        already."""
-        if self.busy.get(folder) is Busy.TRANSCRIBING:
+        """delete_after: the audio goes once the transcript is ready. False if the meeting is busy."""
+        if folder in self.busy:
             return False
         self.busy[folder] = Busy.TRANSCRIBING
         progress = self._progress_for(folder)
@@ -155,8 +154,6 @@ def recognize_folder(
 ) -> pathlib.Path:
     """how: (recognize again, delete the audio after)."""
     again, delete_after = how
-    if not again:
-        recognition.retry_import(folder)
     file = recognition.process(folder, params, again, progress, entry.payment(folder))
     catalog.clear_error(folder)
     if delete_after:

@@ -13,7 +13,7 @@ from unittest import mock
 
 import numpy as np
 
-from knotes import catalog, meeting_jobs, spending, transcript
+from knotes import catalog, meeting_jobs, meeting_rows, spending, transcript
 from knotes import settings
 from knotes import providers
 from knotes import recognition
@@ -51,6 +51,44 @@ class TestProcessing(unittest.TestCase):
         if len(self.requests) == 1:
             return _answer((0.5, "Привет", "speaker_0"))
         return _answer((3.5, "Здравствуйте", "speaker_0"))
+
+    def test_power_loss_before_import_finished(self):
+        source = self.folder / "микрофон.flac"
+        folder = recognition.folder_for_file(source, self.folder)
+        (folder / "общая.flac.tmp").write_bytes(b"unfinished")
+        self.assertFalse((folder / catalog.ERROR).exists())
+        item = meeting_rows.MeetingItem(catalog.meeting(folder))
+        self.assertEqual(item.meeting.status, catalog.RECOGNITION_ERROR)
+        self.assertTrue(item.recognizable)
+        with mock.patch.object(providers, "recognize", return_value=_answer((0.5, "Привет", "speaker_0"))) as call:
+            result = meeting_jobs.recognize_folder(folder, self.params, (False, False), lambda *_: None)
+        call.assert_called_once()
+        self.assertTrue(result.is_file())
+        self.assertFalse((folder / "общая.flac.tmp").exists())
+        self.assertEqual(catalog.meeting(folder).status, catalog.READY)
+
+    def test_restart_after_first_paid_track_without_error_file(self):
+        first = _answer((0.5, "Первый", "speaker_0"), price=0.03)
+        second = _answer((3.5, "Второй", "speaker_0"), price=0.04)
+        root = self.folder.parent
+        self.assertEqual(catalog.list_(root)[0].status, catalog.RECORDED)
+        with (
+            mock.patch.object(providers, "recognize", side_effect=[first, SystemExit()]),
+            self.assertRaises(SystemExit),
+        ):
+            meeting_jobs.recognize_folder(self.folder, self.params, (False, False), lambda *_: None)
+        self.assertFalse((self.folder / catalog.ERROR).exists())
+        self.assertTrue((self.folder / transcript.RECOGNITION_LOCK).exists())
+        row = meeting_rows.MeetingItem(catalog.list_(root)[0])
+        self.assertEqual(row.meeting.status, catalog.RECOGNITION_ERROR)
+        self.assertTrue(row.recognizable)
+        with mock.patch.object(providers, "recognize", return_value=second) as call:
+            result = meeting_jobs.recognize_folder(self.folder, self.params, (False, False), lambda *_: None)
+        call.assert_called_once()
+        self.assertIn("Первый", result.read_text(encoding="utf-8"))
+        self.assertIn("Второй", result.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(e.how_many for e in spending.list_(root, [])), [0.03, 0.04])
+        self.assertEqual(catalog.list_(root)[0].status, catalog.READY)
 
     def test_retry_after_mp4_finishes_downloading(self):
         source = self.folder / "загрузка.mp4"

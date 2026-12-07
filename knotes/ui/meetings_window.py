@@ -521,6 +521,8 @@ class MeetingsWindow(QWidget):
     ) -> None:
         """Meeting list; for busy ones, what the program is doing with them now ("Recording", "Transcribing")."""
         self._kinds = meeting_rows.items(meetings, busy_items, progress, price_per_second)
+        if hasattr(self.meeting, "transcription_state"):
+            self.meeting.transcription_state(self._open_among(self._kinds))
         self.projects_column.set_counts(meetings=len(self._kinds))
         self._show_projects()
         self._show_items(refresh_search=True)
@@ -941,7 +943,9 @@ class MeetingsWindow(QWidget):
         allowed = [v for v in selected_items if v.recognizable]
         if allowed:
             again = all(v.meeting.status == catalog.READY for v in allowed)
-            row_label = (tr("Transcribe again") if again else tr("Transcribe")) + (
+            retry = all(v.meeting.status == catalog.RECOGNITION_ERROR for v in allowed)
+            label = tr("Transcribe again") if again else tr("Transcribe")
+            row_label = (tr("Retry transcription") if retry else label) + (
                 f" ({len(allowed)})" if len(allowed) > 1 else ""
             )
             menu.addAction(row_label, lambda: self.recognize.emit([v.meeting.folder for v in allowed]))

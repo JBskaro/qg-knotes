@@ -39,6 +39,9 @@ _MEETING_FILES = frozenset(
         transcript.TRANSCRIPT,
         transcript.PHRASES,
         transcript.SOURCE,
+        transcript.RECOGNITION_LOCK,
+        transcript.PARTS,
+        transcript.ANSWERS,
         *(f"{d}.flac" for d in transcript.TRACKS),
     )
 )
@@ -221,6 +224,9 @@ def meeting(folder: pathlib.Path) -> Meeting | None:
         import_hash=given.get("версия_источника", ""),
         import_stamp=tuple(stamp) if isinstance(stamp, list) else (),
     )
+    if status == RECORDED and _unfinished(result):
+        result.status = RECOGNITION_ERROR
+        result.error = language.tr("Transcription was interrupted. Retry to resume from the last saved part.")
     if status == READY:
         _ready_meeting(result)
         result.minutes_cost = float(given.get("стоимость_протокола") or 0)
@@ -231,6 +237,16 @@ def meeting(folder: pathlib.Path) -> Meeting | None:
     if status == RECOGNITION_ERROR:
         result.error = (folder / ERROR).read_text(encoding="utf-8")
     return result
+
+
+def _unfinished(meeting: Meeting) -> bool:
+    # A hard stop bypasses the error handler. The lock file survives, but its OS lock does not.
+    if meeting.import_path and not meeting.archived_media and not meeting.has_audio:
+        return True
+    return any(
+        (meeting.folder / name).is_file()
+        for name in (transcript.RECOGNITION_LOCK, transcript.PARTS, transcript.ANSWERS)
+    )
 
 
 def _import_path(folder: pathlib.Path) -> str:

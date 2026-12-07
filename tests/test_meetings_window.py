@@ -618,6 +618,29 @@ class TestMeetingsList(unittest.TestCase):
         app.processEvents()
         self.assertFalse(sections.collapsed)
 
+    def test_retry_button_after_power_loss_without_error_marker(self):
+        folder = self.recorded
+        (folder / "микрофон.flac").unlink()
+        (folder / transcript.SOURCE).write_text(str(self.recordings / "demo.mp4"), encoding="utf-8")
+        (folder / "общая.flac.tmp").write_bytes(b"partial")
+        requests = []
+        self.window.recognize.connect(requests.append)
+        for phase in ("import", "transcription"):
+            with self.subTest(phase=phase):
+                if phase == "transcription":
+                    (folder / "общая.flac").touch()
+                    (folder / transcript.RECOGNITION_LOCK).touch()
+                self.window.show_meetings(catalog.list_(self.recordings), {}, {}, None)
+                app.processEvents()
+                line = self.window.list_.itemWidget(self._element(folder))
+                retry = next(b for b in line.findChildren(QPushButton) if b.toolTip() == "Повторить")
+                self.assertTrue(retry.isVisibleTo(self.window))
+                self.assertTrue(retry.isEnabled())
+                QTest.mouseClick(retry, Qt.MouseButton.LeftButton)
+                self.assertEqual(requests, [[folder]])
+                requests.clear()
+                self.assertFalse((folder / catalog.ERROR).exists())
+
     def test_import_error_can_be_read_copied_and_retried_without_audio(self):
         (self.recorded / "микрофон.flac").unlink()
         (self.recorded / transcript.SOURCE).write_text(str(self.recordings / "видео.mp4"), encoding="utf-8")

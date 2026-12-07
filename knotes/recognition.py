@@ -41,7 +41,7 @@ TRACKS = transcript.TRACKS
 TRANSCRIPT = transcript.TRANSCRIPT
 ANSWERS = transcript.ANSWERS
 SOURCE = transcript.SOURCE
-PARTS = "куски_распознавания.json"  # chunks of a long track recognized before a break
+PARTS = transcript.PARTS  # chunks of a long track recognized before a break
 RETRY_AFTER_S = (10, 30)  # pauses before retrying a request after a temporary failure
 LEVEL_BLOCK = 12000  # 50 ms loudness windows measured at a time: 10 minutes of audio
 NO_SERVICE_MODELS = tr_key(
@@ -637,7 +637,7 @@ def _publish_track(file: pathlib.Path, track: pathlib.Path, signature: str | Non
 def retry_import(folder: pathlib.Path) -> None:
     """Resume a failed conversion only while there is no audio or recognition result to replace."""
     marker = folder / SOURCE
-    if not marker.is_file() or not (folder / catalog.ERROR).is_file():
+    if not marker.is_file():
         return
     track = folder / "общая.flac"
     with transcript.locked(track):
@@ -760,12 +760,14 @@ def process(
     progress(done, total) runs after each provider request: how many audio parts are already recognized.
     payment(model, amount) also runs after each request: the spending is recorded even if the next request fails.
     """
-    with transcript.exclusive_job(folder / ".распознавание.lock"):
+    with transcript.exclusive_job(folder / transcript.RECOGNITION_LOCK):
         marker = folder / SOURCE
         if marker.is_file() and not (folder / "общая.flac").exists():
             source = pathlib.Path(marker.read_text(encoding="utf-8").strip())
             if source.suffix.lower() in media_archive.FORMATS:
                 archive_stream.prepare(source, folder, SAMPLE_RATE)
+            elif not again:
+                retry_import(folder)
         restarting = again and (folder / TRANSCRIPT).exists()
         if restarting:
             catalog.mark_error(folder, tr("Transcription was interrupted. Retry to resume from the last saved part."))
