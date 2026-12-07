@@ -13,13 +13,11 @@ only the text going to the minutes model is.
 import bisect
 import dataclasses
 import hashlib
-import ipaddress
 import pathlib
 import re
-import urllib.parse
 from collections.abc import Callable, Iterable
 
-from knotes import catalog, transcript
+from knotes import catalog, security, transcript
 from knotes import vocabulary as vocab
 
 LABELS = "скрытые_данные.json"  # label -> real value, in the meeting folder
@@ -220,15 +218,7 @@ class Hider:
 
 
 def cloud(address: str) -> bool:
-    """The service is not on this computer or in its local network (Ollama, LM Studio, an own server)."""
-    host = (urllib.parse.urlsplit(address.strip()).hostname or "").lower()
-    if not host:
-        return False
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return "." in host and not host.endswith((".local", ".lan", ".home", ".localhost"))
-    return not (ip.is_loopback or ip.is_private or ip.is_link_local)
+    return bool(address.strip()) and not security.server(address)[1]
 
 
 def meeting_id(name: str) -> str:

@@ -22,7 +22,7 @@ import time
 import urllib.parse
 from collections.abc import Callable, Iterable
 
-from knotes import disk_names, providers, transcript
+from knotes import disk_names, providers, security, transcript
 from knotes.language import tr_key, tr
 
 CATALOG = pathlib.Path(__file__).with_name("models.json")
@@ -594,10 +594,11 @@ def mirror_address(address: str) -> str:
     no mirror. Without https only this computer or a local network."""
     if not address.strip():
         return ""
-    parsed = urllib.parse.urlsplit(address.strip())
     try:
+        parsed = urllib.parse.urlsplit(address.strip())
         host, port = parsed.hostname or "", parsed.port
     except ValueError:
+        parsed = urllib.parse.urlsplit("")
         host, port = "", None
     host = f"[{host}]" if ":" in host else host
     result = f"{parsed.scheme.lower()}://{host}{f':{port}' if port else ''}{parsed.path.rstrip('/')}"
@@ -608,7 +609,7 @@ def mirror_address(address: str) -> str:
             tr(
                 "The mirror address {address} does not fit: it must start with https://, for example "
                 "https://hf-mirror.com",
-                address=address.strip(),
+                address=host or "…",
             )
         )
     return result
@@ -669,7 +670,10 @@ def _attempt(z: _Download, address: str, file: File) -> _Outcome:
     not written into .part; curl does not treat a 416 answer to a resume as an error."""
     if not address or providers.insecure_address(address):
         raise ModelError(
-            tr("The address {address} is not https: the model file could be swapped on the way.", address=address)
+            tr(
+                "The address {address} is not https: the model file could be swapped on the way.",
+                address=security.server(address)[0] or "…",
+            )
         )
     part = z.place / (file.name + PART)
     command = [

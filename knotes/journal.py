@@ -17,7 +17,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from knotes import settings
+from knotes import security, settings
 
 FILE = "журнал.log"
 SIDE_FILES = {"mcp": "журнал_mcp.log", "transcribe": "журнал_распознавания.log", "swap": "журнал_обновления.log"}
@@ -63,6 +63,11 @@ def _side_handler(file: pathlib.Path) -> logging.Handler:
     return logging.FileHandler(file, encoding="utf-8")
 
 
+class _Formatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return security.redact(super().format(record))
+
+
 def setup(side: str = "") -> logging.Handler | None:
     """The log of this process; None when its folder cannot be created (then messages go to stderr)."""
     file = path(side)
@@ -70,9 +75,11 @@ def setup(side: str = "") -> logging.Handler | None:
         file.parent.mkdir(parents=True, exist_ok=True)
         handler = _side_handler(file) if side else _Rotating(file)
     except OSError:
-        logging.basicConfig(level=logging.INFO, format=FORMAT)
+        fallback = logging.StreamHandler()
+        fallback.setFormatter(_Formatter(FORMAT))
+        logging.basicConfig(level=logging.INFO, handlers=[fallback])
         return None
-    handler.setFormatter(logging.Formatter(FORMAT))
+    handler.setFormatter(_Formatter(FORMAT))
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     root.addHandler(handler)
