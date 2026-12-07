@@ -603,6 +603,33 @@ class TestMeetingsList(unittest.TestCase):
         app.processEvents()
         self.assertFalse(sections.collapsed)
 
+    def test_import_error_can_be_read_copied_and_retried_without_audio(self):
+        (self.recorded / "микрофон.flac").unlink()
+        (self.recorded / transcript.SOURCE).write_text(str(self.recordings / "видео.mp4"), encoding="utf-8")
+        reason = "Ошибка <mp4>\nФайл ещё загружается"
+        catalog.mark_error(self.recorded, reason)
+        self.window.show_meetings(catalog.list_(self.recordings), {}, {}, None)
+        app.processEvents()
+        line = self.window.list_.itemWidget(self._element(self.recorded))
+        buttons = line.findChildren(QPushButton)
+        details = next(b for b in buttons if "Ошибка" in b.text())
+        details.click()
+        dialog = self.window.findChild(meetings_window.RecognitionErrorDialog)
+        self.assertTrue(dialog.isVisible())
+        actions = {b.text(): b for b in dialog.findChildren(QPushButton)}
+        with mock.patch.object(QApplication, "clipboard") as clipboard:
+            actions["Скопировать"].click()
+            clipboard.return_value.setText.assert_called_once_with(reason)
+        self.assertTrue(dialog.isVisible())
+        opened = mock.Mock()
+        self.window.speech_settings.connect(opened)
+        actions["Закрыть"].click()
+        opened.assert_not_called()
+        retries = []
+        self.window.recognize.connect(retries.append)
+        next(b for b in buttons if b.toolTip() == "Повторить").click()
+        self.assertEqual(retries, [[self.recorded]])
+
     def test_narrow_row_keeps_buttons_off_the_title(self):
         """In a narrow column the "Transcribe" button shows only its icon, the words stay in the tooltip: it does not
         cover the title and the project; in a wide column it has its words again."""

@@ -52,6 +52,76 @@ class TestProcessing(unittest.TestCase):
             return _answer((0.5, "Привет", "speaker_0"))
         return _answer((3.5, "Здравствуйте", "speaker_0"))
 
+    def test_retry_after_mp4_finishes_downloading(self):
+        source = self.folder / "загрузка.mp4"
+        recognition._ffmpeg("-i", str(self.folder / "микрофон.flac"), "-c:a", "aac", str(source))
+        complete = source.read_bytes()
+        source.write_bytes(complete[: len(complete) // 2])
+        folder = recognition.folder_for_file(source, self.folder)
+        catalog.set_(folder, title="Планёрка")
+        with self.assertRaises(subprocess.CalledProcessError):
+            recognition.import_track(source, folder)
+        catalog.mark_error(folder, "ffmpeg")
+        source.write_bytes(complete)
+        with mock.patch.object(providers, "recognize", return_value=_answer((0.5, "Привет", "speaker_0"))) as call:
+            result = meeting_jobs.recognize_folder(folder, self.params, (False, False), lambda *_: None)
+        call.assert_called_once()
+        self.assertEqual(result, folder / transcript.TRANSCRIPT)
+        self.assertTrue(result.is_file())
+        self.assertFalse((folder / catalog.ERROR).exists())
+        self.assertEqual(catalog.display_title(folder), "Планёрка")
+        self.assertEqual(recognition.folder_for_file(source, self.folder), folder)
+        self.assertEqual(catalog.properties(folder)["метка_источника"], list(catalog.source_stamp(source.stat())))
+
+    def test_retry_keeps_previous_results_and_rejects_changes_during_conversion(self):
+        source = self.folder / "микрофон.flac"
+        folder = recognition.folder_for_file(source, self.folder)
+        catalog.mark_error(folder, "ffmpeg")
+        original = catalog.properties(folder)
+
+        def change_source(file, target):
+            target.write_bytes(file.read_bytes())
+            file.write_bytes(b"changed")
+
+        with mock.patch.object(recognition, "_convert_source", change_source), self.assertRaises(OSError):
+            recognition.retry_import(folder)
+        self.assertEqual(catalog.properties(folder), original)
+        self.assertFalse((folder / "общая.flac").exists())
+        self.assertFalse((folder / "общая.flac.tmp").exists())
+        source.unlink()
+        with self.assertRaises(FileNotFoundError):
+            recognition.retry_import(folder)
+        for name in (transcript.TRANSCRIPT, transcript.PHRASES, recognition.PARTS, recognition.ANSWERS, "общая.flac"):
+            with self.subTest(name=name):
+                (folder / name).touch()
+                recognition.retry_import(folder)
+                (folder / name).unlink()
+
+    def test_retry_after_failed_retranscription_keeps_paid_track(self):
+        def transcribe(again):
+            return meeting_jobs.recognize_folder(self.folder, self.params, (again, False), lambda *_: None)
+
+        old = _answer((0.5, "Раньше", "speaker_0"))
+        first = _answer((0.5, "Первый", "speaker_0"), price=0.03)
+        second = _answer((3.5, "Второй", "speaker_0"), price=0.04)
+        with mock.patch.object(providers, "recognize", return_value=old):
+            previous = transcribe(False).read_bytes()
+        with (
+            mock.patch.object(providers, "recognize", side_effect=[first, providers.ProviderError("offline")]),
+            self.assertRaises(providers.ProviderError),
+        ):
+            transcribe(True)
+        self.assertEqual((self.folder / transcript.TRANSCRIPT).read_bytes(), previous)
+        self.assertEqual(catalog.meeting(self.folder).status, catalog.RECOGNITION_ERROR)
+        with mock.patch.object(providers, "recognize", return_value=second) as send:
+            text = transcribe(False).read_text(encoding="utf-8")
+        send.assert_called_once()
+        self.assertIn("Первый", text)
+        self.assertIn("Второй", text)
+        self.assertNotIn("Раньше", text)
+        self.assertEqual(catalog.meeting(self.folder).status, catalog.READY)
+        self.assertEqual(sorted(e.how_many for e in spending.list_(self.folder.parent, [])), [0.01, 0.01, 0.03, 0.04])
+
     def test_competing_job_never_reaches_provider(self):
         entered, finish = threading.Event(), threading.Event()
         (self.folder / "собеседники.flac").unlink()

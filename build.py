@@ -8,6 +8,7 @@ One folder, not one file: faster start, no unpacking into a temporary folder, fe
 antivirus alarms. There is no code signature, so SmartScreen asks for confirmation on the first start.
 """
 
+import hashlib
 import importlib.metadata
 import os
 import pathlib
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import time
 import winreg
+import zipfile
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QLockFile
 from PySide6.QtWidgets import QApplication
@@ -53,29 +55,19 @@ CRT_FROM_QT = (
     "MSVCP140_1.dll",
     "MSVCP140_2.dll",
 )
-# License of onnxruntime inside sherpa-onnx (MIT): the sherpa-onnx-core package does not include its text
-ONNXRUNTIME = """MIT License
-
-Copyright (c) Microsoft Corporation
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-"""
+# NuGet's Windows ABI matches the DirectML wheel. The older runtime in that wheel cannot load pyannote opset 19.
+NATIVE_PACKAGES = {
+    "microsoft.ml.onnxruntime.directml.1.20.1": (
+        "6763468507b7cfc777b1334b3e174c11a540ddacb7bd4354bc2e0ec89e56eec2",
+        "runtimes/win-x64/native/onnxruntime.dll",
+        "LICENSE",
+    ),
+    "microsoft.ai.directml.1.15.2": (
+        "9f07482559087088a4dba4ae76eeeee1fad3f7077a92ccfbdb439c6bc2964c09",
+        "bin/x64-win/DirectML.dll",
+        "LICENSE.txt",
+    ),
+}
 
 EXE_VERSION = """VSVersionInfo(
   ffi=FixedFileInfo(filevers=({ch}), prodvers=({ch}), mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0),
@@ -138,19 +130,48 @@ def match_qt_crt(folder: pathlib.Path) -> None:
             shutil.copy2(source, internal / name)
 
 
-def licenses(folder: pathlib.Path) -> None:
-    """Puts the license texts into the bundled runtime, which an update replaces with the program: the program's own
-    GPL-3.0, the third-party notices, LGPL-3.0 for Qt, sherpa-onnx, ONNX Runtime and DirectML."""
+def bundle_runtime(folder: pathlib.Path) -> None:
+    """Bundle the compatible native libraries and their license notices."""
     where_to = folder / RUNTIME / "licenses"
     where_to.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT / "LICENSE", where_to / "LICENSE.txt")
     shutil.copyfile(ROOT / "THIRD_PARTY_NOTICES.md", where_to / "THIRD_PARTY_NOTICES.md")
     shutil.copyfile(ROOT / "LICENSES" / "LGPL-3.0-only.txt", where_to / "LGPL-3.0.txt")
-    shutil.copyfile(ROOT / "LICENSES" / "DirectML-LICENSE.txt", where_to / "DirectML-LICENSE.txt")
-    shutil.copyfile(ROOT / "LICENSES" / "DirectML-ThirdPartyNotices.txt", where_to / "DirectML-ThirdPartyNotices.txt")
     sherpa = next(file for file in importlib.metadata.distribution("sherpa-onnx").files or [] if file.name == "LICENSE")
     shutil.copyfile(sherpa.locate(), where_to / "sherpa-onnx.txt")
-    (where_to / "onnxruntime.txt").write_text(ONNXRUNTIME, encoding="utf-8")
+    for package, (digest, dll, license_file) in NATIVE_PACKAGES.items():
+        name = pathlib.PurePosixPath(dll).stem
+        with zipfile.ZipFile(native_package(package, digest)) as archive:
+            (folder / RUNTIME / "sherpa_onnx" / "lib" / f"{name}.dll").write_bytes(archive.read(dll))
+            (where_to / f"{name}-LICENSE.txt").write_bytes(archive.read(license_file))
+            (where_to / f"{name}-ThirdPartyNotices.txt").write_bytes(archive.read("ThirdPartyNotices.txt"))
+
+
+def native_package(package: str, digest: str) -> pathlib.Path:
+    path = BUILD / f"{package}.nupkg"
+    if not path.exists():
+        subprocess.run(
+            [
+                str(pathlib.Path(os.environ["SYSTEMROOT"]) / "System32" / "curl.exe"),
+                "-q",
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--retry",
+                "2",
+                "--max-time",
+                "600",
+                "--remove-on-error",
+                "-o",
+                str(path),
+                f"https://globalcdn.nuget.org/packages/{path.name}",
+            ],
+            check=True,
+        )
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise SystemExit(f"Unexpected checksum for {path}. Replace it with the official NuGet package.")
+    return path
 
 
 def _close_running(folder: pathlib.Path, exe: str) -> bool:
@@ -340,7 +361,7 @@ def main() -> int:
         return result.returncode
     lighten(DONE / NAME)
     match_qt_crt(DONE / NAME)
-    licenses(DONE / NAME)
+    bundle_runtime(DONE / NAME)
     archive = shutil.make_archive(str(RESULT / f"QG-Knotes-{VERSION}"), "zip", DONE, NAME)
     if not install(DONE / NAME):
         return 1

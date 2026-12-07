@@ -155,8 +155,10 @@ def recognize_folder(
 ) -> pathlib.Path:
     """how: (recognize again, delete the audio after)."""
     again, delete_after = how
-    catalog.clear_error(folder)
+    if not again:
+        recognition.retry_import(folder)
     file = recognition.process(folder, params, again, progress, entry.payment(folder))
+    catalog.clear_error(folder)
     if delete_after:
         for track in recognition.TRACKS:
             (folder / f"{track}.flac").unlink(missing_ok=True)

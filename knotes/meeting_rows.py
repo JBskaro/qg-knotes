@@ -62,7 +62,11 @@ class MeetingItem:
 
     @property
     def recognizable(self) -> bool:
-        return not self.occupied and self.meeting.has_audio and self.meeting.status != catalog.INTERRUPTED
+        v = self.meeting
+        retry_import = v.status == catalog.RECOGNITION_ERROR and bool(v.import_path)
+        return (
+            not self.occupied and v.status != catalog.INTERRUPTED and (v.archived_media or retry_import or v.has_audio)
+        )
 
     @property
     def needs_processing(self) -> bool:

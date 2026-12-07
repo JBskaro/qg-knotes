@@ -273,6 +273,8 @@ installed (without it, only the zip). The
 pictures on this page come from the real windows on made-up meetings: `docs/screenshots/make_screenshots.py`. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the rules.
 
+The build uses ONNX Runtime DirectML 1.20.1 and DirectML 1.15.2 from NuGet and verifies both SHA-256 hashes. For offline builds, put both .nupkg files in `build/` using the names in `NATIVE_PACKAGES` in `build.py`.
+
 ## License
 
 QG Knotes is free software under the [GNU General Public License version 3](LICENSE). The components it bundles and

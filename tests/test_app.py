@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from PySide6.QtWidgets import QApplication, QMessageBox
+from knotes.ui.meeting_row import RecognitionErrorDialog
 
 from knotes import app, catalog, failures, meeting_list, minutes, settings, transcript, updates
 from knotes.meeting_list import Busy
@@ -147,6 +148,61 @@ def wait_for(condition: object, seconds: float = 5.0) -> None:
 class TestListRefresh(unittest.TestCase):
     def setUp(self):
         self.program = program_for(self)
+
+    def test_retry_resumes_but_a_completed_meeting_still_needs_confirmation(self):
+        root = self.program.settings.recordings
+        retry, ready = root / "прервана", root / "готова"
+        for folder in (retry, ready):
+            folder.mkdir()
+            (folder / transcript.TRANSCRIPT).write_text("old", encoding="utf-8")
+        catalog.mark_error(retry, "offline")
+        with (
+            mock.patch.object(self.program, "_confirm_again") as ask,
+            mock.patch.object(self.program, "recognize") as run,
+        ):
+            self.program.recognize_selected([retry])
+            ask.assert_not_called()
+            run.assert_called_once_with(retry, again=False)
+            run.reset_mock()
+            ask.return_value = True
+            self.program.recognize_selected([retry, ready])
+            ask.assert_called_once_with([ready])
+            self.assertEqual(run.call_args_list, [mock.call(retry, again=False), mock.call(ready, again=True)])
+
+    def test_archives_are_listed_without_starting_recognition(self):
+        program = self.program
+        files = [pathlib.Path(name) for name in ("video.ZIP", "video.rar", "video.7z")]
+        with (
+            mock.patch.object(program, "_index_archive") as index,
+            mock.patch.object(program.jobs, "take_file") as take,
+        ):
+            program.transcribe_files(files)
+        self.assertEqual(index.call_args_list, [mock.call(file) for file in files])
+        take.assert_not_called()
+
+    def test_missing_model_opens_one_dialog_with_speech_settings(self):
+        program = self.program
+        folder = program.settings.recordings / "встреча"
+        folder.mkdir()
+        error = app.recognition.ModelNotDownloaded("Модель не скачана")
+        with mock.patch.object(program, "open_settings_section") as settings_page:
+            program._missing_model(folder.name, str(error))
+            answer = program._notify_with_buttons.call_args.args[3]
+            answer("timeout")
+            settings_page.assert_not_called()
+            answer("settings")
+            settings_page.assert_called_once_with("распознавание")
+        program.window.show()
+        with (
+            mock.patch.object(program, "_refresh_window"),
+            mock.patch.object(program, "open_settings_section") as open_,
+        ):
+            program._recognition_result(folder, error)
+            program._recognition_result(folder, error)
+            dialogs = [box for box in program.window.findChildren(RecognitionErrorDialog) if box.isVisible()]
+            self.assertEqual(len(dialogs), 1)
+            dialogs[0].accept()
+            open_.assert_called_once_with("распознавание")
 
     def test_list_out_of_sight_is_not_read(self):
         """Every 5 seconds the list is reread only while it is in sight: not in a hidden or minimized window, not

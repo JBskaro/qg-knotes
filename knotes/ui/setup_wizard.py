@@ -141,13 +141,16 @@ class ModelDownload(QObject):
         self.title, self.running = title, False
         self._followers: set[int] = set()
 
-    def start(self, folder: pathlib.Path, list_: list[models.Model], mirror: str) -> None:
+    def start(self, folder: pathlib.Path, list_: list[models.Model], mirror: str, *, verify: bool = False) -> None:
         self.running = True
-        run_in_background(
-            QThreadPool.globalInstance(),
-            lambda: models.download_all(folder, list_, self.progress.emit, None, mirror),
-            self._done,
-        )
+
+        def work() -> None:
+            if verify:
+                models.repair_speakers(folder, list_, self.progress.emit, mirror)
+            else:
+                models.download_all(folder, list_, self.progress.emit, None, mirror)
+
+        run_in_background(QThreadPool.globalInstance(), work, self._done)
 
     def follow(self, window: QObject, progress: Callable[[int, int], None], finished: Callable[[object], None]) -> None:
         self.progress.connect(progress)

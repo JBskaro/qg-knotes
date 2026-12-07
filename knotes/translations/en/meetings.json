@@ -2,7 +2,7 @@
  "Встреча {date}": "Meeting {date}",
  "Вчера": "Yesterday",
  "Готова": "Ready",
- "Записи встреч (*.mp4 *.mkv *.webm *.mov *.avi *.m4a *.mp3 *.wav *.ogg *.flac);;Все файлы (*)": "Meeting recordings (*.mp4 *.mkv *.webm *.mov *.avi *.m4a *.mp3 *.wav *.ogg *.flac);;All files (*)",
+ "Записи и архивы (*.mp4 *.mkv *.webm *.mov *.avi *.m4a *.mp3 *.wav *.ogg *.flac *.aac *.wma *.zip *.7z *.rar);;Все файлы (*)": "Recordings and archives (*.mp4 *.mkv *.webm *.mov *.avi *.m4a *.mp3 *.wav *.ogg *.flac *.aac *.wma *.zip *.7z *.rar);;All files (*)",
  "На этой неделе": "This week",
  "Настройки": "Settings",
  "Не отправлена": "Not sent",

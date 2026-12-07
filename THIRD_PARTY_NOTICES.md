@@ -12,8 +12,8 @@ the DirectML-enabled sherpa-onnx binary is built from the pinned 2.0.0 source in
 | PySide6 (Qt for Python) and shiboken6 | 6.12.0 | LGPL-3.0-only (used under the LGPL option) | https://doc.qt.io/qtforpython |
 | Qt libraries shipped with PySide6 | 6.12 | LGPL-3.0-only | https://www.qt.io/download-open-source |
 | sherpa-onnx, sherpa-onnx-core | 2.0.0 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
-| ONNX Runtime (inside sherpa-onnx) | | MIT | https://github.com/microsoft/onnxruntime |
-| Microsoft DirectML redistributable | 1.15.0 | Microsoft DirectML Software License Terms; see `LICENSES/DirectML-LICENSE.txt` and `LICENSES/DirectML-ThirdPartyNotices.txt` | https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.0 |
+| ONNX Runtime DirectML | 1.20.1 | MIT | https://github.com/microsoft/onnxruntime |
+| Microsoft DirectML redistributable | 1.15.2 | Microsoft DirectML Software License Terms; see `licenses/DirectML-LICENSE.txt` and `licenses/DirectML-ThirdPartyNotices.txt` | https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.2 |
 | NumPy | 2.5.4 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (bundled OpenBLAS: BSD-3-Clause; GCC runtime: GPL-3.0 with the GCC Runtime Library Exception) | https://numpy.org |
 | PyAudioWPatch (with PortAudio) | 0.2.12.9 | Apache-2.0 (PortAudio: MIT) | https://github.com/s0d3s/PyAudioWPatch |
 | pycaw | 20260927 | MIT | https://github.com/AndreMiras/pycaw |

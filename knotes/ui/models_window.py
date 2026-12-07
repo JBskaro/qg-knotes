@@ -72,7 +72,7 @@ def _pool(thread_count: int) -> QThreadPool:
 
 class ModelsWindow(QDialog):
     """Signals: chosen(id) when a model is chosen (empty: the preset's model); edited() when a model is downloaded or
-    deleted; mirror_changed(address). One window per settings window: open_view() shows it again, started downloads
+    deleted; mirror_changed(address). One picker per main window: open_view() shows it again, started downloads
     stay visible."""
 
     chosen = Signal(str)
@@ -150,7 +150,8 @@ class ModelsWindow(QDialog):
         ):
             bottom.addWidget(button)
         bottom.addStretch()
-        bottom.addWidget(_button(tr("Done"), self.accept))
+        self._done = _button(tr("Done"), self.accept)
+        bottom.addWidget(self._done)
         window = QVBoxLayout(self)
         window.addLayout(top)
         window.addWidget(style.layer(scroll_area, padding=2), 1)
@@ -263,6 +264,7 @@ class ModelsWindow(QDialog):
         ], custom_count
 
     def _fill_downloadable(self) -> None:
+        self._done.setText(tr("Collapse") if self._cancels else tr("Done"))
         style.empty(self._download)
         self._progress_bars.clear()
         self._descriptions.clear()
@@ -514,19 +516,3 @@ class ModelsWindow(QDialog):
         for cancel in self._cancels.values():
             cancel.set()
         self._info_pool.clear()
-
-    def done(self, result: int) -> None:
-        """In the middle of a download asks whether to stop it; .part stays to resume."""
-        if (
-            self._cancels
-            and QMessageBox.question(
-                self,
-                tr("The model is still downloading"),
-                tr('Stop the download? It will resume from the same place when you press "Download" again.'),
-            )
-            != QMessageBox.StandardButton.Yes
-        ):
-            return
-        for cancel in self._cancels.values():
-            cancel.set()
-        super().done(result)
