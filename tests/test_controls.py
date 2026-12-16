@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Button wiring with isolated meeting folders and no access to real providers."""
 
+import gc
 import pathlib
 import subprocess
 import tempfile
@@ -8,7 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -57,6 +58,13 @@ def button(widget, label):
 
 
 class TestControls(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        # Release cyclic Qt wrappers on the GUI thread before later tests start worker threads.
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        gc.collect()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+
     def fixture(self, cls):
         case = cls()
         self.addCleanup(case.doCleanups)
