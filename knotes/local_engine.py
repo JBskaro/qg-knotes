@@ -11,6 +11,7 @@ all segments gets the nearest one. The program computes the model file paths: th
 
 import contextlib
 import dataclasses
+import hashlib
 import json
 import logging
 import os
@@ -95,7 +96,7 @@ class Model:
     language: str = ""
     id_: str = ""
     custom: bool = False
-    use_gpu: bool = True
+    use_gpu: bool | None = True
 
 
 @dataclasses.dataclass(frozen=True)
@@ -406,6 +407,70 @@ def _channel() -> IO[str]:
     return open(copy_, "w", encoding="ascii", errors="replace")  # noqa: SIM115 - lives until the process ends
 
 
+def _timed_sample(engine: Engine, chunks: list[np.ndarray]) -> float:
+    engine.recognize(chunks[0])
+    start = time.monotonic()
+    for chunk in chunks:
+        engine.recognize(chunk)
+    return time.monotonic() - start
+
+
+def _benchmark(model: Model, audio: np.ndarray) -> dict | None:
+    start = time.monotonic()
+    cpu = Engine(dataclasses.replace(model, use_gpu=False), None)
+    cpu_start = time.monotonic() - start
+    chunks = []
+    remaining = 20 * SAMPLE_RATE
+    for _, chunk in cpu.cut(audio[: 60 * SAMPLE_RATE]):
+        chunks.append(chunk[:remaining])
+        remaining -= len(chunks[-1])
+        if remaining < SAMPLE_RATE:
+            break
+    seconds = 20 - remaining / SAMPLE_RATE
+    if seconds < 3:
+        return None
+    cpu_s = _timed_sample(cpu, chunks)
+    del cpu
+    start = time.monotonic()
+    gpu = Engine(dataclasses.replace(model, use_gpu=True), None)
+    overhead = max(0.0, time.monotonic() - start - cpu_start)
+    gpu_s = _timed_sample(gpu, chunks) if gpu.backend == "DirectML" else cpu_s
+    return dict(cpu=cpu_s, directml=gpu_s, overhead=overhead, seconds=seconds)
+
+
+def _prefer_gpu(timings: dict, duration: float) -> bool:
+    return timings["directml"] + timings["overhead"] * timings["seconds"] / max(1, duration) < 0.95 * timings["cpu"]
+
+
+def _auto_device(model: Model, audio: np.ndarray, *, live: bool = False) -> bool:
+    from knotes import settings, transcript
+
+    if not models.supports_gpu(model.kind, model.id_):
+        return False
+    key = hashlib.sha256(str((model.id_, model.files, os.environ.get("COMPUTERNAME"))).encode()).hexdigest()[:20]
+    cache = settings.data_folder() / f"device-{key}.json"
+    duration = len(audio) / SAMPLE_RATE
+    try:
+        if 0 <= time.time() - cache.stat().st_mtime < 30 * 86400:
+            return _prefer_gpu(json.loads(cache.read_text("utf8")), duration)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        pass
+    if live:
+        return False
+    try:
+        timings = _benchmark(model, audio)
+    except (RuntimeError, MemoryError, providers.ProviderError, OSError):
+        log.warning("Device benchmark failed; using CPU", exc_info=True)
+        return False
+    if not timings:
+        return False
+    log.info("Recognition device timings: %s", timings)
+    with contextlib.suppress(OSError):
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        transcript.write_text(cache, json.dumps(timings))
+    return _prefer_gpu(timings, duration)
+
+
 class _Loaded:
     """The engine of the last job: the next job with the same model and diarization does not load them again."""
 
@@ -424,7 +489,13 @@ def _run(job: dict, write_text: Callable[[dict], None], loaded: _Loaded) -> int:
     try:
         path, model, diarization = _from_job(job)
         started = time.monotonic()
-        audio, engine = _read(path), loaded.get(model, diarization)
+        audio = _read(path)
+        if model.use_gpu is None:
+            if loaded.key and loaded.key[0] == dataclasses.replace(model, use_gpu=loaded.key[0].use_gpu):
+                model = loaded.key[0]
+            else:
+                model = dataclasses.replace(model, use_gpu=_auto_device(model, audio, live=bool(job.get("live"))))
+        engine = loaded.get(model, diarization)
         answer = recognize(audio, model, diarization, lambda s, from_: write_text({"ход": [s, from_]}), engine)
         answer["исполнение"] = {
             "режим": engine.backend,
@@ -678,7 +749,7 @@ class Server:
         watchdog = _Watchdog(process_, cancel, JOB_SILENCE_S if self._loaded else SILENCE_S)
         threading.Thread(target=watchdog.watch, daemon=True).start()
         try:
-            _send(process_, _task_input(path, model, diarization), more=True)
+            _send(process_, _task_input(path, model, diarization) | {"live": True}, more=True)
             answer = parse(watchdog.lines(process_.stdout), watchdog.progress(progress))
         finally:
             watchdog.done.set()

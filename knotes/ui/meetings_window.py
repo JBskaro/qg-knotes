@@ -9,6 +9,7 @@ through "choose a file" or by putting it into the recordings folder.
 
 import dataclasses
 import pathlib
+import re
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -42,8 +43,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from knotes import disk_names, projects as project_data
-from knotes import catalog, transcript, system, meeting_list, meeting_rows, project_rename
+from knotes import failures, disk_names, projects as project_data
+from knotes import catalog, transcript, system, meeting_list, meeting_rows, project_rename, video_guide
 from knotes.meeting_rows import MeetingItem, Progress
 from knotes.ui.archive_results import ArchiveResults, Search
 from knotes.ui import tour
@@ -72,6 +73,7 @@ class MeetingsWindow(QWidget):
     transcribe = Signal(list)  # list[pathlib.Path] - recording files
     recognize = Signal(list)  # list[pathlib.Path] - meetings from the list (folders or files)
     open_meeting = Signal(pathlib.Path)
+    guide_requested = Signal(list)
     config = Signal()
     speech_settings = Signal()
     help_page = Signal()
@@ -101,6 +103,7 @@ class MeetingsWindow(QWidget):
         self._narrow = False
         self._heading = style.NAME  # window title with the open meeting
         self._kinds: list[MeetingItem] = []
+        self.active_guides: set[pathlib.Path] = set()
         self._snapshot: tuple = ()  # what the list shows: query, project, rows
         self.results = ArchiveResults()
         self.results.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -769,6 +772,8 @@ class MeetingsWindow(QWidget):
             self,
             tr("Delete project"),
             tr('Delete the project "{project}"? Its meetings stay, just without a project.', project=project),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes or not self._move_project(project, ""):
             return
@@ -910,7 +915,7 @@ class MeetingsWindow(QWidget):
             return
         if kind.meeting.status == catalog.READY:
             self.open_meeting.emit(kind.meeting.folder)
-        elif kind.recognizable:
+        elif kind.recognizable and kind.meeting.folder not in self.active_guides:
             self.recognize.emit([kind.meeting.folder])
 
     def _clicked_item(self, element: QListWidgetItem) -> None:
@@ -930,6 +935,38 @@ class MeetingsWindow(QWidget):
             element.setSelected(True)
         self._menu(point)
 
+    def _guide_menu(self, menu: QMenu, items: list[MeetingItem]) -> None:
+        folders = [v.meeting.folder for v in items]
+        if len(folders) == 1:
+            for filename, label in (
+                (video_guide.FILE, tr("Open video guide")),
+                (video_guide.COMBINED, tr("Open combined guide")),
+            ):
+                path = folders[0] / filename
+                if path.is_file():
+                    menu.addAction(label, lambda _checked=False, file=path: self._open_guide(file))
+        if any(v.occupied for v in items) or self.active_guides.intersection(folders):
+            return
+        sources = {video_guide.source(f) for f in folders}
+        if not folders or None in sources:
+            return
+        if len(folders) > 1 and len(sources) == 1:
+            folders.sort(
+                key=lambda f: [
+                    int(x) if x.isdecimal() else x for x in re.split(r"(\d+)", catalog.display_title(f).casefold())
+                ]
+            )
+        title = tr("Recreate video guide…") if (folders[0] / video_guide.FILE).is_file() else tr("Create video guide…")
+        if len(folders) > 1:
+            title = tr("One guide from selected videos…")
+        menu.addAction(title, lambda: self.guide_requested.emit(folders))
+
+    def _open_guide(self, path: pathlib.Path) -> None:
+        try:
+            system.open_view(path)
+        except OSError as error:
+            style.ask(self, tr("Video guide"), failures.text(error), warning=True)
+
     def _menu(self, point: QPoint) -> None:
         selected_items = self._selected_items()
         if not selected_items:
@@ -940,7 +977,8 @@ class MeetingsWindow(QWidget):
             menu.addAction(
                 QAction(tr("Открыть расшифровку"), menu, shortcut="Enter", triggered=lambda: self._main_point(one))
             )
-        allowed = [v for v in selected_items if v.recognizable]
+        self._guide_menu(menu, selected_items)
+        allowed = [v for v in selected_items if v.recognizable and v.meeting.folder not in self.active_guides]
         if allowed:
             again = all(v.meeting.status == catalog.READY for v in allowed)
             retry = all(v.meeting.status == catalog.RECOGNITION_ERROR for v in allowed)
@@ -962,8 +1000,11 @@ class MeetingsWindow(QWidget):
                 ),
             )
         menu.addSeparator()
-        menu.addAction(QAction(tr("Delete"), menu, shortcut="Del", triggered=self._delete))
+        delete = QAction(tr("Delete"), menu, shortcut="Del", triggered=self._delete)
+        delete.setEnabled(any(not v.occupied and v.meeting.folder not in self.active_guides for v in selected_items))
+        menu.addAction(delete)
         menu.exec(point)
+        menu.deleteLater()
 
     def _open_item(self) -> None:
         if self.results.isVisible():
@@ -1003,7 +1044,9 @@ class MeetingsWindow(QWidget):
             self.changed.emit()
 
     def _delete(self) -> None:
-        selected_items = [v for v in self._selected_items() if not v.occupied]
+        selected_items = [
+            v for v in self._selected_items() if not v.occupied and v.meeting.folder not in self.active_guides
+        ]
         if not selected_items:
             return
         question = (
@@ -1019,7 +1062,16 @@ class MeetingsWindow(QWidget):
                 n=len(selected_items),
             )
         )
-        if QMessageBox.question(self, tr("Delete"), question) != QMessageBox.StandardButton.Yes:
+        if (
+            QMessageBox.question(
+                self,
+                tr("Delete"),
+                question,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
             return
         if open_one := self._open_among(selected_items):
             if not self.close_meeting():  # it keeps an edit that could not be saved: it stays, the others go

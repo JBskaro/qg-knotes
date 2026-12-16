@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from knotes import notes, catalog, export, failures, meeting_list, player, transcript, screen, system
+from knotes import notes, catalog, export, failures, meeting_list, player, transcript, screen, system, video_guide
 from knotes.export import participant_caption
 from knotes.meeting_rows import MeetingItem
 from knotes.ui import export_dialog, style
@@ -263,6 +263,7 @@ class MeetingView(QWidget):
     recognize = Signal(pathlib.Path)
     meeting_changed = Signal()
     compose_minutes = Signal(pathlib.Path)
+    compose_guide = Signal(pathlib.Path)
     notes_saved = Signal()
     ask_assistant = Signal(pathlib.Path)  # the minutes by the user's own AI assistant: copy the request to it
     expand = Signal()  # read at full window width: hide or bring back the projects and the list
@@ -331,12 +332,14 @@ class MeetingView(QWidget):
         self.video = VideoView(self.folder)
         transcript_column.addWidget(self.video, 0, Qt.AlignmentFlag.AlignHCenter)
         transcript_column.addLayout(self._search_panel())
+        transcript_column.addLayout(self._guide_controls())
         transcript_column.addLayout(text_and_participants, 1)
         self.minutes = MinutesView(self.folder, self._minutes_source)
         self.minutes.compose.connect(self._compose_with_notes)
         self.minutes.ask_assistant.connect(self._ask_with_notes)
         self.minutes.to_place.connect(self.show_place)
         self.minutes.changed.connect(self.meeting_changed)
+        self.minutes.folder_changed.connect(lambda _: self.guide_in_progress(self._guide_busy))
         self.notepad = Notepad(self.folder)
         self.notepad.to_place.connect(self._show_note_place)
         self.notepad.play_at.connect(self._listen_at_note)
@@ -367,6 +370,18 @@ class MeetingView(QWidget):
         if tab == TRANSCRIPT and not (self.folder / transcript.TRANSCRIPT).exists():
             return MINUTES
         return tab if tab in self._pages else MINUTES
+
+    def _guide_controls(self) -> QHBoxLayout:
+        self.guide_button = QPushButton()
+        self.guide_button.clicked.connect(self._open_guide)
+        self.combined_button = QPushButton(tr("Open combined guide"))
+        self.combined_button.clicked.connect(lambda: self._show_guide(video_guide.COMBINED))
+        controls = QHBoxLayout()
+        controls.addWidget(self.guide_button)
+        controls.addWidget(self.combined_button)
+        controls.addStretch()
+        self.guide_in_progress(False)
+        return controls
 
     def _header(self, projects: list[str]) -> QVBoxLayout:
         self.title = QLineEdit()
@@ -452,20 +467,20 @@ class MeetingView(QWidget):
         self.participants_button.toggled.connect(self.show_participants)
         row.addWidget(self.participants_button)
         file, video = self.folder / transcript.TRANSCRIPT, self.folder / screen.VIDEO_FILE
-        row.addWidget(
-            style.more_button(
-                [
-                    (
-                        tr("Open in Notepad") if self.in_notepad else tr("Open file"),
-                        lambda: system.open_text(file, self.in_notepad),
-                    ),
-                    *([(tr("Open the video"), lambda: system.open_view(video))] if video.is_file() else []),
-                    (tr("Save as file (PDF, Word)…"), self._save_file),
-                    (tr("Open folder"), lambda: system.open_view(self.folder)),
-                    (tr("Transcribe again"), lambda: self.recognize.emit(self.folder)),
-                ]
-            )
+        more = style.more_button(
+            [
+                (
+                    tr("Open in Notepad") if self.in_notepad else tr("Open file"),
+                    lambda: system.open_text(file, self.in_notepad),
+                ),
+                *([(tr("Open the video"), lambda: system.open_view(video))] if video.is_file() else []),
+                (tr("Save as file (PDF, Word)…"), self._save_file),
+                (tr("Open folder"), lambda: system.open_view(self.folder)),
+                (tr("Transcribe again"), lambda: self.recognize.emit(self.folder)),
+            ]
         )
+        self.guide_action = more.menu().addAction(tr("Create video guide…"), self._make_guide)
+        row.addWidget(more)
         for key_seq, action in (
             (QKeySequence.StandardKey.Find, self._to_search),
             ("Shift+Return", lambda: self._step(-1)),
@@ -511,6 +526,7 @@ class MeetingView(QWidget):
         self.project.setEditText(meeting.project if meeting else "")
         self.summary.setText(self._summary())
         self.video.reload()
+        self.guide_in_progress(self._guide_busy)
         if self.tab() == TRANSCRIPT:
             self._build_transcript()
 
@@ -1013,6 +1029,35 @@ class MeetingView(QWidget):
         self.video.show_frame(row.start)
         row.setStyleSheet(f"background: {style.HIGHLIGHT[style.dark()][0]}; border-radius: 4px;")
         QTimer.singleShot(HIGHLIGHT_MS, row, lambda: row.setStyleSheet(""))
+
+    def guide_in_progress(self, active: bool) -> None:
+        self._guide_busy = active
+        self.combined_button.setVisible((self.folder / video_guide.COMBINED).is_file())
+        exists = (self.folder / video_guide.FILE).is_file()
+        self.guide_action.setVisible(video_guide.source(self.folder) is not None)
+        self.guide_action.setEnabled(not active)
+        self.guide_action.setText(tr("Recreate video guide…") if exists else tr("Create video guide…"))
+        self.guide_button.setVisible(active or exists or self.guide_action.isVisible())
+        self.guide_button.setEnabled(not active)
+        label = tr("Open video guide") if exists else tr("Create video guide…")
+        self.guide_button.setText(tr("Creating video guide…") if active else label)
+
+    def _make_guide(self) -> None:
+        self._finish_phrase_edit()
+        self.compose_guide.emit(self.folder)
+
+    def _open_guide(self) -> None:
+        if not (self.folder / video_guide.FILE).is_file():
+            self._make_guide()
+            return
+        self._show_guide(video_guide.FILE)
+
+    def _show_guide(self, name: str) -> None:
+        try:
+            system.open_view(self.folder / name)
+        except OSError as error:
+            self.guide_in_progress(self._guide_busy)
+            style.ask(self, tr("Video guide"), failures.text(error), warning=True)
 
     def _save_file(self) -> None:
         """The transcript as a file: title, date, participants, phrases with their time and speaker."""

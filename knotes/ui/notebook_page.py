@@ -240,7 +240,7 @@ class NotebookPage(QWidget):
         reading = bool(self.stack.currentIndex())
         menu.addAction(tr("Edit notes") if reading else tr("Preview note"), lambda: self._view(0 if reading else 1))
         menu.addSeparator()
-        rename = menu.addAction(tr("Rename"))
+        menu.addAction(tr("Rename"), lambda: self._rename(self._current))
         menu.addAction(tr("Unpin note") if self._current.pinned else tr("Pin note"), self._pin)
         projects = menu.addMenu(tr("Note project"))
         for project in ("", *self._projects):
@@ -253,8 +253,8 @@ class NotebookPage(QWidget):
             menu.addAction(tr("Restore from archive") if self._current.archived else tr("Archive note"), self._archive)
             menu.addSeparator()
             menu.addAction(tr("Delete note…"), lambda: self._delete(self._current))
-        if menu.exec(self.more.mapToGlobal(self.more.rect().bottomLeft())) is rename:
-            self._rename(self._current)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.more.mapToGlobal(self.more.rect().bottomLeft()))
 
     def _text_menu(self, point: QPoint) -> None:
         menu = self.body.createStandardContextMenu()
@@ -274,10 +274,10 @@ class NotebookPage(QWidget):
             return
         note = item.data(ROLE)
         menu = QMenu(self.list_)
-        rename = menu.addAction(tr("Rename"))
+        menu.addAction(tr("Rename"), lambda: self._rename(note))
         menu.addAction(tr("Delete note…"), lambda: self._delete(note))
-        if menu.exec(self.list_.viewport().mapToGlobal(point)) is rename:
-            self._rename(note)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.list_.viewport().mapToGlobal(point))
 
     def _rename(self, note: notebook.Note) -> None:
         if not self.save():

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.24.0 - 2026-12-16
+
+- Create an illustrated guide or summary from up to 50 videos, with frame approval and a separate prompt.
+- Edit the standalone HTML guide, highlight screenshots and export Word, Markdown or PDF via print.
+- Let a connected MCP assistant inspect approved frames and save a guide. Keep concurrent edits intact.
+- Compare CPU and DirectML for local GigaAM transcription without benchmarking during live recording.
+- Improve notebook renaming, deletion confirmations, cancellation and reporting of save errors.
+
 ## 0.23.7 - 2026-12-07
 
 - Restrict media imports to the selected format and skip unsafe archive entries.

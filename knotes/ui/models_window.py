@@ -445,6 +445,8 @@ class ModelsWindow(QDialog):
                 self,
                 tr("Delete model"),
                 tr('Delete the model "{title}"? {size} will be freed.', title=tr(model.title), size=size),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
             )
             != QMessageBox.StandardButton.Yes
         ):

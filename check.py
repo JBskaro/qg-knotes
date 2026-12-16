@@ -18,7 +18,10 @@ CHECKS = [
     ("ruff", ["-m", "ruff", "check", "knotes", "tests", "check.py", "build.py", "launch.pyw"]),
     ("dead code", ["-m", "vulture", "knotes", "--min-confidence", "80"]),
     ("duplicates", ["-m", "pylint", "--disable=all", "--enable=duplicate-code", "--min-similarity-lines=6", "knotes"]),
-    ("tests", ["-m", "coverage", "run", "-m", "unittest", "discover", "-s", "tests", "-t", "."]),
+    (
+        "tests",
+        ["-X", "faulthandler", "-m", "coverage", "run", "-m", "unittest", "discover", "-v", "-s", "tests", "-t", "."],
+    ),
     ("coverage", ["-m", "coverage", "report"]),
 ]
 

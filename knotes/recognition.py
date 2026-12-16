@@ -66,7 +66,7 @@ class Params:
     cancel: threading.Event | None = dataclasses.field(default=None, compare=False)  # stops the engine
     # on this computer: one engine process for track after track (during the meeting); None: a process per track
     engine: local_engine.Server | None = dataclasses.field(default=None, compare=False, repr=False)
-    local_gpu: bool = True
+    local_gpu: bool | None = None
 
     @property
     def final_model(self) -> str:

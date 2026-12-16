@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from knotes import catalog, export, failures, minutes, transcript, system, kinds, tasks
+from knotes import catalog, export, failures, minutes, transcript, system, kinds, tasks, video_guide
 from knotes.ui import export_dialog, style
 from knotes.language import tr
 
@@ -165,6 +165,7 @@ class MinutesView(QWidget):
     ask_assistant = Signal()
     to_place = Signal(float)
     changed = Signal()
+    folder_changed = Signal(str)
 
     def __init__(self, folder: pathlib.Path, source_of: Callable[[], str]):
         super().__init__()
@@ -185,6 +186,7 @@ class MinutesView(QWidget):
         column.addWidget(self.pages, 1)
         self._watcher = QFileSystemWatcher([str(folder)], self)  # minutes saved by the AI assistant from outside
         self._watcher.directoryChanged.connect(self._file_changed)
+        self._watcher.directoryChanged.connect(self.folder_changed)
         self._watcher.fileChanged.connect(self._file_changed)
         self.display()
 
@@ -211,6 +213,8 @@ class MinutesView(QWidget):
         self._board = QPushButton(tr("Select tasks"))
         self._board.clicked.connect(self._review_tasks)
         self.result = QLabel()
+        self._message_timer = QTimer(self, singleShot=True, interval=3000)
+        self._message_timer.timeout.connect(self.result.clear)
         self.result.setTextFormat(Qt.TextFormat.PlainText)  # a service refusal text is not markup
         self.result.setObjectName("тихий_текст")
         self._more = style.more_button(
@@ -424,6 +428,7 @@ class MinutesView(QWidget):
             button.setVisible(exists and not self._busy)
         self._more.setVisible(self.file.exists() and not self._busy)
         self._change.setText(tr("Edit minutes"))
+        self._message_timer.stop()
         self.result.setText(error if exists else "")  # price and model are in the summary, per meeting
 
     def _file_changed(self, _path: str) -> None:
@@ -444,6 +449,7 @@ class MinutesView(QWidget):
             "here by themselves."
         )
         self._destination.setText(text)
+        self._message_timer.stop()
         self.result.setText(text)
 
     def busy(self, yes: bool) -> None:
@@ -462,6 +468,7 @@ class MinutesView(QWidget):
             return True
         if not text.strip():
             self.save_problem = tr("Enter the minutes text.")
+            self._message_timer.stop()
             self.result.setText(self.save_problem)
             return False
         try:
@@ -480,6 +487,7 @@ class MinutesView(QWidget):
         except (OSError, ValueError) as error:
             log.warning("minutes edit not saved: %s", error)
             self.save_problem = str(error) if isinstance(error, ValueError) else failures.text(error)
+            self._message_timer.stop()
             self.result.setText(tr("Not saved: {reason}", reason=self.save_problem))
             return False
         self._edit_base = written
@@ -541,7 +549,7 @@ class MinutesView(QWidget):
                 if self.save():
                     self.display()
         except (OSError, ValueError) as error:
-            self._report(failures.text(error))
+            self._report(failures.text(error), persistent=True)
 
     def _review_tasks(self) -> None:
         if not self.save():
@@ -554,7 +562,7 @@ class MinutesView(QWidget):
             tasks.review(self.folder.parent, self.folder, dialog.selected(), set(entries))
         except (OSError, ValueError) as error:
             reason = str(error) if isinstance(error, ValueError) else failures.text(error)
-            self._report(reason)
+            self._report(reason, persistent=True)
             return
         self.changed.emit()
         self._report(tr("Task selection saved"))
@@ -608,9 +616,11 @@ class MinutesView(QWidget):
         if said := export_dialog.save_as(self, document, export.file_name(tr("Протокол"), self.folder)):
             self._report(said)
 
-    def _report(self, text: str) -> None:
+    def _report(self, text: str, *, persistent: bool = False) -> None:
+        self._message_timer.stop()
         self.result.setText(text)
-        QTimer.singleShot(3000, self.result.clear)
+        if not persistent:
+            self._message_timer.start()
 
     def _by_link(self, address: str) -> None:
         second = address.removeprefix("#")
@@ -652,15 +662,17 @@ class InstructionDialog(QDialog):
     """Minutes instructions: what and how the model should write. "Restore default" brings back the program's
     instruction."""
 
-    def __init__(self, parent_: QWidget | None = None):
+    def __init__(self, parent_: QWidget | None = None, *, video: bool = False):
         super().__init__(parent_)
-        self.setWindowTitle(tr("Minutes instructions - {name}", name=style.NAME))
-        self.resize(820, 640)
-        self.text = QPlainTextEdit(minutes.instruction())
-        default_text = QPushButton(tr("Restore default"))
-        default_text.clicked.connect(
-            lambda: self.text.setPlainText(minutes.DEFAULT_INSTRUCTION.read_text(encoding="utf-8"))
+        self.default = video_guide.DEFAULT if video else minutes.DEFAULT_INSTRUCTION
+        self.setWindowTitle(
+            tr("Video guide instructions") if video else tr("Minutes instructions - {name}", name=style.NAME)
         )
+        self.resize(820, 640)
+        self.text = QPlainTextEdit(minutes.instruction(self.default))
+        default_text = QPushButton(tr("Restore default"))
+        default_text.setAutoDefault(False)
+        default_text.clicked.connect(self._restore)
         cancel, save = QPushButton(tr("Cancel")), QPushButton(tr("Save"))
         save.setObjectName("главная")
         cancel.clicked.connect(self.reject)
@@ -675,6 +687,16 @@ class InstructionDialog(QDialog):
         column.addLayout(bottom)
         self.setStyleSheet(style.window_style())
 
+    def _restore(self) -> None:
+        try:
+            self.text.setPlainText(self.default.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError) as error:
+            style.ask(self, self.windowTitle(), failures.text(error), warning=True)
+
     def accept(self) -> None:
-        minutes.set_instruction(self.text.toPlainText())
+        try:
+            minutes.set_instruction(self.text.toPlainText(), self.default)
+        except (OSError, UnicodeError) as error:
+            style.ask(self, self.windowTitle(), failures.text(error), warning=True)
+            return
         super().accept()

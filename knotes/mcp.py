@@ -6,6 +6,7 @@ in a web server and 24 more packages. Compatibility is checked with the official
 (ToolError) goes to the model as text with isError, and the server keeps running.
 """
 
+import base64
 import dataclasses
 import inspect
 import json
@@ -28,7 +29,7 @@ class Tool:
     name: str
     description: str
     params: dict  # JSON Schema properties; names in Latin letters, as the action's parameters
-    action: Callable[..., dict]
+    action: Callable[..., dict | bytes]
     required: tuple[str, ...] = ()
     read_only: bool = False
     changes_data: bool = False  # replaces data (the minutes): the client should ask the user
@@ -116,7 +117,15 @@ def _call(tool: Tool, arguments: dict) -> dict:
             inspect.signature(tool.action).bind(**arguments)
         except TypeError as error:  # an extra or missing parameter
             raise ToolError(f"Неверные параметры {tool.name}: {error}") from None
-        return _text(json.dumps(tool.action(**arguments), ensure_ascii=False, indent=1), False)
+        result = tool.action(**arguments)
+        if isinstance(result, bytes):
+            return {
+                "content": [
+                    {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(result).decode("ascii")}
+                ],
+                "isError": False,
+            }
+        return _text(json.dumps(result, ensure_ascii=False, indent=1), False)
     except ToolError as error:
         return _text(str(error), True)
     except Exception as error:  # noqa: BLE001 - top of the call: failure goes to the model and the log, server stays up

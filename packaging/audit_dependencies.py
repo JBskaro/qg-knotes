@@ -39,6 +39,11 @@ def packages() -> list[tuple[str, str, str]]:
     return result
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs) -> None:
+        return None
+
+
 def main() -> int:
     pins = packages()
     queries = [{"package": {"ecosystem": e, "name": n}, "version": v} for e, n, v in pins]
@@ -47,9 +52,10 @@ def main() -> int:
         json.dumps({"queries": queries}).encode(),
         {"Content-Type": "application/json"},
     )
+    client = urllib.request.build_opener(NoRedirect())
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with client.open(request, timeout=30) as response:
                 results = json.load(response)["results"]
             break
         except OSError:

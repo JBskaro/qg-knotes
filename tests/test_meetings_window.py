@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 import shiboken6
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QResizeEvent, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QLabel, QMenu, QMessageBox, QPushButton, QWidget
@@ -20,6 +20,7 @@ from knotes import catalog, projects, minutes, notebook, notes, transcript, kind
 from knotes.meeting_list import Busy
 from knotes.ui import help_page, meetings_window, meeting_view, projects_panel
 from knotes.ui import style
+from knotes.language import tr
 from knotes.ui.meetings_window import MeetingsWindow
 from knotes.ui.meeting_view import MeetingView
 from knotes.ui.notebook_editor import BOLD, NUMBER, link_url
@@ -50,6 +51,19 @@ class TestMeetingsList(unittest.TestCase):
     def tearDown(self):
         self.window.close()
         self._temporary.cleanup()
+
+    def test_selected_video_series(self):
+        sources = [self.ready_one, self.no_minutes]
+        for folder in sources:
+            (folder / transcript.SOURCE).write_text(str(folder / "demo.mp4"), encoding="utf-8")
+        selected = [item for item in self.window._kinds if item.meeting.folder in sources]
+        self.assertEqual(len(selected), 2)
+        menu = QMenu()
+        result = []
+        self.window.guide_requested.connect(result.append)
+        self.window._guide_menu(menu, selected)
+        menu.actions()[0].trigger()
+        self.assertEqual(set(result[0]), set(sources))
 
     def test_update_button_only_when_a_release_is_available(self):
         self.assertFalse(self.window.update_button.isVisible())
@@ -354,14 +368,14 @@ class TestMeetingsList(unittest.TestCase):
         app.processEvents()
         self.assertEqual(page.title.text(), "Plan")
 
-        def choose_rename():
-            menu = QApplication.activePopupWidget()
-            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.actions()[0]).center())
-
-        QTimer.singleShot(0, choose_rename)
         page._note_menu(point(other.id))
-        field = editor()
+        menu = QApplication.activePopupWidget()
+        self.assertIsInstance(menu, QMenu)
+        self.assertEqual(menu.actions()[0].text(), tr("Rename"))
+        menu.setActiveAction(menu.actions()[0])
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(menu.actions()[0]).center())
         app.processEvents()
+        field = editor()
         self.assertTrue(field.hasFocus(), repr(QApplication.focusWidget()))
         self.assertEqual(field.selectedText(), "Черновик")
         QTest.keyClicks(field, "Draft")

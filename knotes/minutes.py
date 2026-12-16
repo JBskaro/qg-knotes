@@ -131,20 +131,20 @@ def for_analyst(heading: str) -> bool:
     return kinds.description(heading).heading == FOR_ANALYST
 
 
-def instruction_file() -> pathlib.Path:
-    return settings.data_folder() / DEFAULT_INSTRUCTION.name
+def instruction_file(default: pathlib.Path = DEFAULT_INSTRUCTION) -> pathlib.Path:
+    return settings.data_folder() / default.name
 
 
-def instruction() -> str:
+def instruction(default: pathlib.Path = DEFAULT_INSTRUCTION) -> str:
     """The custom instruction if one is set in the settings, otherwise the default one."""
-    custom_one = instruction_file()
-    return (custom_one if custom_one.exists() else DEFAULT_INSTRUCTION).read_text(encoding="utf-8")
+    custom_one = instruction_file(default)
+    return (custom_one if custom_one.exists() else default).read_text(encoding="utf-8")
 
 
-def set_instruction(text: str) -> None:
+def set_instruction(text: str, default: pathlib.Path = DEFAULT_INSTRUCTION) -> None:
     """An empty one or one equal to the default means back to the default: it is updated with the program."""
-    custom_one = instruction_file()
-    if not text.strip() or text.strip() == DEFAULT_INSTRUCTION.read_text(encoding="utf-8").strip():
+    custom_one = instruction_file(default)
+    if not text.strip() or text.strip() == default.read_text(encoding="utf-8").strip():
         custom_one.unlink(missing_ok=True)
         return
     custom_one.parent.mkdir(parents=True, exist_ok=True)
@@ -389,12 +389,8 @@ def _similar_wording(before: BoardItem, after: BoardItem) -> bool:
     return SequenceMatcher(None, left, right).ratio() >= 0.5
 
 
-def compose(folder: pathlib.Path, params_: Params, keep: Callable[[pathlib.Path], None] | None = None) -> pathlib.Path:
-    """Draft minutes into the meeting folder; the request cost goes to the spending log and the meeting properties.
-    keep(folder) runs after a successful answer, before the draft is replaced: the previous one is kept only then.
-    The paid answer is written first: a failure of the spending log does not lose it."""
+def check_service(params_: Params) -> None:
     s = params_.service
-    _recognized(folder)
     if s.key_needed and not params_.key:
         raise providers.ProviderError(
             language.tr("No API key for {service}, set it in the Minutes section in Settings", service=s.title)
@@ -403,19 +399,33 @@ def compose(folder: pathlib.Path, params_: Params, keep: Callable[[pathlib.Path]
         raise providers.ProviderError(
             language.tr("No address or model set for {service}, check the Minutes section in Settings", service=s.title)
         )
-    notes.move_old(folder)  # before the transcript is read: old notes leave it for the notepad
-    hider = hider_for(folder, params_)
-    content = input_(folder, params_)
+
+
+def request_text(params_: Params, instruction_: str, content: str | list[dict]) -> tuple[str, providers.Charge]:
+    s = params_.service
     body: dict = {
         "model": params_.model,
         "messages": [
-            {"role": "system", "content": hider.hide(params_.instruction) if hider else params_.instruction},
-            {"role": "user", "content": hider.with_note(content) if hider else content},
+            {"role": "system", "content": instruction_},
+            {"role": "user", "content": content},
         ],
     }
     if s.kind == "openrouter":
         body["provider"] = {"data_collection": "allow" if params_.retention else "deny"}
-    text, cost = providers.model_answer(s, params_.key, body)
+    return providers.model_answer(s, params_.key, body)
+
+
+def compose(folder: pathlib.Path, params_: Params, keep: Callable[[pathlib.Path], None] | None = None) -> pathlib.Path:
+    """Draft minutes into the meeting folder; the request cost goes to the spending log and the meeting properties.
+    keep(folder) runs after a successful answer, before the draft is replaced: the previous one is kept only then.
+    The paid answer is written first: a failure of the spending log does not lose it."""
+    _recognized(folder)
+    check_service(params_)
+    notes.move_old(folder)  # before the transcript is read: old notes leave it for the notepad
+    hider = hider_for(folder, params_)
+    content = input_(folder, params_)
+    instruction_ = hider.hide(params_.instruction) if hider else params_.instruction
+    text, cost = request_text(params_, instruction_, hider.with_note(content) if hider else content)
     return _paid(folder, hider.restore(text) if hider else text, params_.model, cost, keep)
 
 

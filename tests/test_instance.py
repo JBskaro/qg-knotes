@@ -39,6 +39,14 @@ class TestInstance(unittest.TestCase):
         self.server = instance.Server(actions, self.name)
         self.addCleanup(self.server.close)
 
+    def test_guide_receives_only_ordered_meeting_ids(self):
+        received = []
+        self.server.guide.connect(lambda ids, ticket: received.append((ids, ticket)))
+        keys = [f"meeting-{i:064x}" for i in range(50)]
+        code = instance.GUIDE + b"qgv-" + b"1" * 32 + b"-abcdefgh:" + ",".join(keys).encode() + b"\n"
+        self.assertEqual(self._another_copy(f"instance.send({code!r}, name)"), "True")
+        self.assertEqual(received, [(keys, "qgv-" + "1" * 32 + "-abcdefgh")])
+
     def test_flags_to_commands(self):
         self.assertEqual(instance.command(["x"]), instance.SHOW)
         self.assertEqual(instance.command(["x", "--record"]), instance.TOGGLE)

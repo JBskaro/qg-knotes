@@ -40,7 +40,12 @@ class LocalModelRows(QObject):
         self.download.clicked.connect(lambda: self.pick_model(download=True))
         self.switch_to = QPushButton(tr("Choose a model…"))
         self.switch_to.clicked.connect(self.pick_model)
-        self.device = editor.segments([(False, tr("Processor (CPU)")), (True, tr("Graphics card (GPU)"))], "local_gpu")
+        self.device = editor.segments(
+            [(None, tr("Auto")), (False, tr("Processor (CPU)")), (True, tr("Graphics card (GPU)"))], "local_gpu"
+        )
+        self.device.setToolTip(
+            tr("Auto compares CPU and GPU locally on the first speech sample. The result is kept for 30 days.")
+        )
         diarization = editor.switch("speaker_diarization")
         diarization.toggled.connect(self.enable_diarization)
         self.repair = QPushButton(tr("Check speaker models"))
