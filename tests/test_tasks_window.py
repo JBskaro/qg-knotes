@@ -7,11 +7,12 @@ import datetime
 import errno
 import pathlib
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QInputDialog, QLabel, QMenu, QToolButton
 
 from knotes import tasks, catalog, minutes, projects, transcript
@@ -136,18 +137,24 @@ class TestTasksWindow(BoardCase):
         self.window = self._window()  # the order is remembered
         self.assertEqual(self._texts(tasks.TODO), ["Проверить коэффициент.", "Как пересчитывать коробки."])
 
+    def _search(self, text):
+        applied = QSignalSpy(self.window._search_delay.timeout)
+        self.window.search(text)
+        deadline = time.monotonic() + 2
+        while not applied.count() and time.monotonic() < deadline:
+            QTest.qWait(20)
+        self.assertEqual(applied.count(), 1)
+
     def test_search_lights_up_the_found_words_in_the_cards(self):
         """As written in the card, any case, "е" and "ё" alike; the card text stays plain text."""
         tasks.add(self.recordings, "Сверить <b>коробки</b> на складе", "Склад")
         self.window.display()
-        self.window.search("КОРОБКИ")
-        QTest.qWait(400)
+        self._search("КОРОБКИ")
         titles = {self._card(tasks.TODO, n).title.text() for n in range(2)}
         lit = f"<span style='background:{style.HIGHLIGHT[style.dark()][0]}'>коробки</span>"
         self.assertIn(f"Как пересчитывать {lit}.", titles)
         self.assertIn(f"Сверить &lt;b&gt;{lit}&lt;/b&gt; на складе", titles)
-        self.window.search("")
-        QTest.qWait(400)
+        self._search("")
         title = self._card(tasks.TODO).title
         self.assertEqual((title.textFormat(), "span" in title.text()), (Qt.TextFormat.PlainText, False))
 
@@ -170,11 +177,9 @@ class TestTasksWindow(BoardCase):
         filters["срок"].select(tasks.OVERDUE)
         self.assertEqual(self._texts(tasks.TODO), ["Доделать загрузку."])
         filters["срок"].select(None)
-        self.window.search("коробки")
-        QTest.qWait(400)
+        self._search("коробки")
         self.assertEqual(self._texts(tasks.TODO), ["Как пересчитывать коробки."])
-        self.window.search("")
-        QTest.qWait(400)
+        self._search("")
         tasks.edit(self.recordings, self._task("Доделать загрузку.").key, tasks.Edit(archive=True))
         self.window.display()
         self.assertEqual(self.window._counters[tasks.TODO].text(), "2")  # the archived one is hidden

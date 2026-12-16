@@ -22,6 +22,10 @@ Common parameters:
 | `get_project_notes` | **`project`** |
 | `list_open_items` | `project`, `date_from`, `date_to`, `include_done` (true also returns done and archived items) |
 | `get_costs` | `project`, `date_from`, `date_to` |
+| `preview_video_guide` | **`meetings`** (1–50 unique IDs in order). The app asks for frame approval. |
+| `get_video_guide_task` | **`ticket`**, `video` (1-based, default 1) |
+| `get_video_guide_frame` | **`ticket`**, **`frame`** (global number from the approved task) |
+| `save_video_guide` | **`ticket`**, **`title`**, **`summary`**, **`steps`** (ordered objects with frame, title and text) |
 | `get_protocol_task` | **`meeting`**, `kind` (for this task only, not saved). The transcript is not in the task: read it with `get_transcript` |
 
 ## Changes

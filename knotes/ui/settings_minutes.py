@@ -4,7 +4,7 @@ the instructions and hiding personal data from a cloud model."""
 
 from PySide6.QtWidgets import QLabel, QLineEdit
 
-from knotes import minutes
+from knotes import failures, minutes
 from knotes.language import tr
 from knotes.ui import privacy_rows, style
 from knotes.ui.connection import ConnectionBlock
@@ -38,6 +38,10 @@ class MinutesPage(Page):
             row_label(tr("Your name"), tr(HINTS["имя"])), row(self.name, self.name_saved, stretch=True)
         )
         self.form_layout.addRow(row_label(tr("Instructions"), tr(HINTS["инструкция"])), row(self._instruction))
+        video = editor.with_icon(style.DOCUMENT)
+        video.setText("  " + tr("Video guide instructions"))
+        video.clicked.connect(lambda: self._open_instruction(video=True))
+        self.form_layout.addRow(row_label(tr("Video guide"), tr("Video guide instructions")), row(video))
         privacy_rows.add(self.form_layout, editor.switch)
         self._label_instruction()
 
@@ -68,6 +72,12 @@ class MinutesPage(Page):
         custom = minutes.instruction_file().exists()
         self._instruction.setText("  " + (tr("Custom instructions") if custom else tr("Default instructions")))
 
-    def _open_instruction(self) -> None:
-        InstructionDialog(self).exec()
+    def _open_instruction(self, *, video: bool = False) -> None:
+        try:
+            dialog = InstructionDialog(self, video=video)
+        except (OSError, UnicodeError) as error:
+            style.ask(self, tr("Instructions"), failures.text(error), warning=True)
+            return
+        dialog.exec()
+        dialog.deleteLater()
         self._label_instruction()

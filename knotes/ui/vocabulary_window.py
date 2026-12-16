@@ -43,6 +43,8 @@ class VocabularyDialog(QDialog):
         add = QPushButton(tr("Add word"))
         delete, done = QPushButton(tr("Delete")), QPushButton(tr("Done"))
         add.clicked.connect(self._new_value)
+        delete.setEnabled(self.table.currentRow() >= 0)
+        self.table.currentCellChanged.connect(lambda row, *_: delete.setEnabled(row >= 0))
         delete.clicked.connect(lambda: self.table.removeRow(self.table.currentRow()))
         done.clicked.connect(self.accept)
         row = QHBoxLayout()

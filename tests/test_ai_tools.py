@@ -79,6 +79,15 @@ class TestTools(unittest.TestCase):
         catalog.set_(folder, project=project)
         return folder
 
+    def test_video_preview(self):
+        with mock.patch("knotes.instance.send", return_value=True) as send:
+            result = ai_tools.preview_video_guide([self.first.name])
+            self.assertIn("статус", result)
+            self.assertNotIn(self.first.name.encode(), send.call_args.args[0])
+            with self.assertRaises(ai_tools.ToolError):
+                ai_tools.preview_video_guide([self.first.name, self.first.name])
+            send.assert_called_once()
+
     def test_list_newest_first_and_filters(self):
         result = _call("list_meetings")
         self.assertEqual([v["встреча"] for v in result["встречи"]], ["2026-10-21_15-00", "2026-10-20_10-00"])

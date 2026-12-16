@@ -122,7 +122,9 @@ class MeetingRow(QWidget):
             bar.setRange(0, kind.progress.total)
             bar.setValue(kind.progress.done_count)
             bar.setTextVisible(False)
-            bar.setFixedSize(220, 3)
+            bar.setFixedHeight(3)
+            bar.setMaximumWidth(220)
+            bar.setMinimumWidth(36)
             texts.addWidget(bar)
         return texts
 
@@ -138,9 +140,9 @@ class MeetingRow(QWidget):
         A ready one opens by a click on the row, it needs no button."""
         v, color = kind.meeting, self.palette().color(QPalette.ColorRole.ButtonText)
         if kind.occupied:
-            remaining = QLabel(kind.progress.remaining() if kind.progress else "")
+            remaining = style.Elided(kind.progress.remaining() if kind.progress else "")
             remaining.setObjectName("тихий_текст")
-            remaining.setMinimumWidth(130)
+            remaining.setMaximumWidth(160)
             return remaining
         if v.status == catalog.READY:
             return QLabel()

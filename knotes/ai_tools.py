@@ -28,6 +28,8 @@ from knotes import (
     spending,
     kinds,
     privacy,
+    instance,
+    guide_exchange,
 )
 from knotes import settings
 from knotes import vocabulary as vocab
@@ -475,6 +477,20 @@ def compose_protocol(meeting: str, kind: str | None = None) -> dict:
     )
 
 
+def preview_video_guide(meetings: list[str]) -> dict:
+    if not 1 <= len(meetings) <= instance.MAX_GUIDE or not all(isinstance(m, str) and m for m in meetings):
+        raise ToolError("Выберите от 1 до 50 видео из list_meetings.")
+    folders = [_meeting(m).folder for m in meetings]
+    keys = [privacy.meeting_id(f.name) for f in folders]
+    if len(set(keys)) != len(keys):
+        raise ToolError("Одно видео указано несколько раз.")
+    ticket = guide_exchange.begin(folders)
+    if not instance.send(instance.GUIDE + ticket.encode("ascii") + b":" + ",".join(keys).encode("ascii") + b"\n"):
+        guide_exchange.close(ticket)
+        raise ToolError("Запустите версию Узелка с поддержкой видеоинструкций и повторите запрос.")
+    return {"ticket": ticket, "статус": "Проверьте порядок и кадры в Узелке. Нажмите «Передать помощнику»."}
+
+
 def get_protocol_task(meeting: str, kind: str | None = None) -> dict:
     """The task without the transcript and without writing anything: kind applies to this task only."""
     found = _meeting(meeting)
@@ -699,6 +715,57 @@ TOOLS = {
             },
             compose_protocol,
             ("meeting",),
+            changes_data=True,
+        ),
+        Tool(
+            "preview_video_guide",
+            "Открыть в Узелке предпросмотр одной инструкции для видео в указанном порядке. "
+            "Только по просьбе пользователя. Кадры и текст отправляются модели лишь после подтверждения в приложении.",
+            {"meetings": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": instance.MAX_GUIDE}},
+            preview_video_guide,
+            ("meetings",),
+        ),
+        Tool(
+            "get_video_guide_task",
+            "Получить отдельный промпт и расшифровку по выбранным кадрам одного ролика.",
+            {"ticket": {"type": "string"}, "video": {"type": "integer"}},
+            guide_exchange.task,
+            ("ticket",),
+            read_only=True,
+        ),
+        Tool(
+            "get_video_guide_frame",
+            "Показать подтверждённый пользователем кадр по номеру из get_video_guide_task.",
+            {"ticket": {"type": "string"}, "frame": {"type": "integer"}},
+            guide_exchange.picture,
+            ("ticket", "frame"),
+            read_only=True,
+        ),
+        Tool(
+            "save_video_guide",
+            "Сохранить одну HTML-инструкцию. Шаги содержат frame, title, text в порядке кадров.",
+            {
+                "ticket": {"type": "string"},
+                "title": {"type": "string"},
+                "summary": {"type": "string"},
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "frame": {"type": "integer"},
+                            "chapter": {"type": "string"},
+                            "code": {"type": "string"},
+                            "focus": {"type": "array", "items": {"type": "integer"}},
+                            "title": {"type": "string"},
+                            "text": {"type": "string"},
+                        },
+                        "required": ["frame", "title", "text"],
+                    },
+                },
+            },
+            guide_exchange.save,
+            ("ticket", "title", "summary", "steps"),
             changes_data=True,
         ),
         Tool(

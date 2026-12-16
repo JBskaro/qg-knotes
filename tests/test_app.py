@@ -298,6 +298,47 @@ class TestMeetingTab(unittest.TestCase):
         view.refresh()
         self.assertTrue(button.isHidden())
 
+    def test_guide_confirmation_progress_and_reopen(self):
+        audio, video = (self._meeting(f"2026-10-27_1{n}-00") for n in (1, 2))
+        self.assertFalse(self.program.open_meeting(audio, TRANSCRIPT).guide_action.isVisible())
+        (video / transcript.SOURCE).write_text(str(video / "example.mp4"), encoding="utf-8")
+        view = self.program.open_meeting(video, TRANSCRIPT)
+        service = app.providers.find("openrouter", "протоколы")
+        params = minutes.Params(service, "dummy", service.model, "")
+        with (
+            mock.patch.object(minutes, "params", return_value=params),
+            mock.patch.object(app.guide_preview, "Preview") as preview,
+            mock.patch.object(app, "run_in_background") as submit,
+        ):
+            preview.return_value.exec.side_effect = [False, True]
+            self.assertTrue(view.guide_action.isVisible())
+            view.guide_button.click()
+            submit.assert_called_once()
+            submit.call_args.args[2]([])
+            self.assertFalse(self.program._busy())
+            submit.assert_called_once()
+            view.guide_action.trigger()
+            self.assertFalse(view.guide_action.isEnabled())
+            self.assertTrue(self.program._busy())
+            self.program._compose_guide(video)
+            self.assertEqual(submit.call_count, 2)
+            submit.call_args.args[2]([])
+            self.assertEqual(preview.call_args.args[2], "openrouter.ai")
+            self.assertEqual(submit.call_count, 3)
+            done = submit.call_args.args[2]
+        self.program.open_meeting(audio, TRANSCRIPT)
+        view = self.program.open_meeting(video, TRANSCRIPT)
+        self.assertFalse(view.guide_action.isEnabled())
+        guide = video / app.video_guide.FILE
+        guide.write_text("ok", encoding="utf-8")
+        done(guide)
+        self.assertTrue(view.guide_action.isEnabled())
+        self.assertFalse(view.guide_button.isHidden())
+        self.assertFalse(self.program._busy())
+        with mock.patch.object(app.system, "open_view") as open_view:
+            view.guide_button.click()
+            open_view.assert_called_once_with(guide)
+
     def test_next_meeting_opens_on_the_tab_of_the_previous_one(self):
         """The notes stay the notes when another meeting is chosen, the transcript stays the transcript; a meeting
         not transcribed yet has no transcript and opens on the minutes, where it says so; the next transcribed one

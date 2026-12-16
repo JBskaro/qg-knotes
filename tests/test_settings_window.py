@@ -104,8 +104,11 @@ class TestSettingsWindow(unittest.TestCase):
 
     def test_recognition_device_choice_is_saved_for_supported_models(self):
         device = self.window.recognition.local_model.device
-        cpu, gpu = device.findChildren(QPushButton)
-        self.assertTrue(gpu.isChecked())
+        auto, cpu, gpu = device.findChildren(QPushButton)
+        self.assertTrue(auto.isChecked())
+        gpu.click()
+        auto.click()
+        self.assertIsNone(self.changes[-1].local_gpu)
         cpu.click()
         self.assertFalse(self.changes[-1].local_gpu)
         gpu.click()
@@ -234,9 +237,12 @@ class TestOpenMeetings(unittest.TestCase):
 
 class TestRestart(unittest.TestCase):
     def _program(self, **taken: object) -> types.SimpleNamespace:
-        return types.SimpleNamespace(
-            **({"recording": None, "busy_items": {}, "minutes_list": set()} | taken), quit_app=mock.Mock()
+        program = types.SimpleNamespace(
+            **({"recording": None, "busy_items": {}, "minutes_list": set(), "_guides": set()} | taken),
+            quit_app=mock.Mock(),
         )
+        program._busy = lambda: app.App._busy(program)
+        return program
 
     def test_new_copy_and_exit(self):
         program_ = self._program()
@@ -246,7 +252,12 @@ class TestRestart(unittest.TestCase):
         program_.quit_app.assert_called_once()
 
     def test_recording_and_recognition_not_interrupted(self):
-        for taken in ({"recording": object()}, {"busy_items": {"п": "Распознается"}}, {"minutes_list": {"п"}}):
+        for taken in (
+            {"recording": object()},
+            {"busy_items": {"п": "Распознается"}},
+            {"minutes_list": {"п"}},
+            {"_guides": {"п"}},
+        ):
             program_ = self._program(**taken)
             with (
                 self.subTest(taken=taken),

@@ -39,13 +39,14 @@ from knotes import (
     meeting_list,
     settings_changes,
     update_flow,
+    video_guide,
     updates,
 )
-from knotes import settings
+from knotes import settings, privacy, guide_exchange
 from knotes import recognition
 from knotes.hotkey import Hotkey
 from knotes.recording import Recording
-from knotes.ui import tour
+from knotes.ui import tour, guide_preview
 from knotes.ui import style
 from knotes.ui.meetings_window import MeetingsWindow
 from knotes.ui.background import run_in_background
@@ -81,6 +82,7 @@ class App(QObject):
         self.reminder = calendar_reminder.Reminder()
         self._calendar_reading = False
         self.jobs = meeting_jobs.Jobs()
+        self._guides: set[pathlib.Path] = set()
         self.list_pool = QThreadPool()  # the meeting list is read off the window thread, one reading at a time
         self.list_pool.setMaxThreadCount(1)
         self._reading, self._read_again = False, False
@@ -121,7 +123,7 @@ class App(QObject):
         return self.jobs.minutes
 
     def _busy(self) -> bool:
-        return bool(self.recording or self.busy_items or self.minutes_list)
+        return bool(self.recording or self.busy_items or self.minutes_list or self._guides)
 
     def _connect_signals(self) -> None:
         self._error_arrived.connect(self._show_error)
@@ -131,6 +133,8 @@ class App(QObject):
         self.window.transcribe.connect(self.transcribe_files)
         self.window.recognize.connect(self.recognize_selected)
         self.window.open_meeting.connect(self.open_meeting)
+        self.window.active_guides = self._guides
+        self.window.guide_requested.connect(self._compose_videos)
         self.window.config.connect(self.open_settings)
         self.window.speech_settings.connect(lambda: self.open_settings_section("распознавание"))
         self.window.help_page.connect(self.open_help)
@@ -694,6 +698,9 @@ class App(QObject):
             window.meeting_changed.connect(lambda: self._refresh_window(always=True))
             window.notes_saved.connect(self.window.refresh_notes_search)
             window.compose_minutes.connect(self.compose_minutes)
+            window.compose_guide.connect(self._compose_guide)
+            if folder in self._guides:
+                window.guide_in_progress(True)
             window.ask_assistant.connect(self.ask_assistant)
             window.closed.connect(lambda w=window: self._forget_meeting(folder, w))
             window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -759,6 +766,108 @@ class App(QObject):
             else " " + tr("Свое имя вместо «Я» можно вписать в настройках, раздел «Протоколы».")
         )
         return where_to + name
+
+    def _guide_from_assistant(self, keys: list[str], ticket: str) -> None:
+        self.show_window()
+        index = {privacy.meeting_id(m.folder.name): m.folder for m in catalog.list_(self.settings.recordings)}
+        if not all(k in index and video_guide.source(index[k]) for k in keys):
+            guide_exchange.cancel(ticket)
+            style.ask(self.window, tr("Video guide"), tr("No video found for this meeting."), warning=True)
+            return
+        self._compose_videos([index[k] for k in keys], ticket)
+
+    def _compose_guide(self, folder: pathlib.Path) -> None:
+        self._compose_videos([folder])
+
+    def _compose_videos(self, folders: list[pathlib.Path], ticket: str = "") -> None:
+        if not folders or self._guides.intersection(folders):
+            guide_exchange.cancel(ticket)
+            self.notify(tr("Video guide"), tr("A guide is already being prepared for this video."))
+            return
+        title = tr("Video guide")
+        if len(folders) > instance.MAX_GUIDE:
+            guide_exchange.cancel(ticket)
+            style.ask(self.window, title, tr("Select up to {count} videos.", count=instance.MAX_GUIDE), warning=True)
+            return
+        try:
+            params = None if ticket else minutes.params(self.settings)
+            if params is not None:
+                minutes.check_service(params)
+        except (OSError, providers.ProviderError) as error:
+            style.ask(self.window, title, failures.text(error), warning=True)
+            return
+        if len(folders) > 1:
+            folders = guide_preview.order(self.window, folders)
+            if not folders:
+                guide_exchange.cancel(ticket)
+                return
+        self._guides.update(folders)
+        for folder in folders:
+            if window := self._transcript_windows.get(folder):
+                window.guide_in_progress(True)
+        self._prepare_guide(folders, params, ticket)
+
+    def _prepare_guide(self, folders: list[pathlib.Path], params: minutes.Params | None, ticket: str) -> None:
+        progress = guide_preview.Preparation(self.window, folders)
+
+        def finish(result: object) -> None:
+            cancelled = progress.stopped.is_set()
+            progress.hide()
+            progress.deleteLater()
+            if cancelled or isinstance(result, Exception):
+                guide_exchange.cancel(ticket)
+                self._guide_result(folders, None if cancelled else result)
+            else:
+                self._preview_guide(folders, params, result, ticket, progress.expected)
+
+        run_in_background(self.jobs.minutes_pool, progress.prepare, finish)
+
+    def _preview_guide(
+        self, folders: list[pathlib.Path], params: minutes.Params | None, result: object, ticket: str, expected: str
+    ) -> None:
+        server = (urllib.parse.urlsplit(params.service.address).hostname or "?") if params else ""
+        dialog = guide_preview.Preview(self.window, result, server, params.model if params else "", bool(expected))
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if not accepted:
+            guide_exchange.cancel(ticket)
+            self._guide_result(folders, None)
+            return
+        chosen = dialog.selected()
+        digest = dialog.kind.currentIndex() == 1
+        if ticket:
+
+            def shared(answer: object) -> None:
+                if isinstance(answer, Exception):
+                    guide_exchange.cancel(ticket)
+                else:
+                    self.notify(tr("Video guide"), tr("Frames shared. Continue in the assistant chat."))
+                self._guide_result(folders, answer)
+
+            run_in_background(
+                self.jobs.minutes_pool, lambda: guide_exchange.share(ticket, chosen, digest, expected), shared
+            )
+            return
+        review = dialog.review.isChecked()
+        params = dataclasses.replace(params, model=dialog.model.text().strip())
+        run_in_background(
+            self.jobs.minutes_pool,
+            lambda: video_guide.compose(params, chosen, digest, review, expected),
+            lambda result: self._guide_result(folders, result),
+        )
+
+    def _guide_result(self, folders: list[pathlib.Path], result: object) -> None:
+        self._guides.difference_update(folders)
+        for part in folders:
+            if window := self._transcript_windows.get(part):
+                window.guide_in_progress(False)
+        folder = folders[0]
+        if isinstance(result, Exception):
+            style.ask(self.window, tr("Video guide"), failures.text(result), warning=True)
+        elif result is not None:
+            self.notify(
+                tr("Video guide ready"), tr("{meeting}. Click to open.", meeting=catalog.display_title(folder)), result
+            )
 
     def compose_minutes(self, folder: pathlib.Path) -> None:
         if folder in self.minutes_list:
@@ -1013,7 +1122,7 @@ class App(QObject):
     def restart(self) -> None:
         """The interface language changed: a new instance starts with the settings open, this one exits. A recording,
         a recognition or writing minutes is not interrupted: restart after they end."""
-        if self.recording or self.busy_items or self.minutes_list:
+        if self._busy():
             QMessageBox.information(
                 None,
                 style.NAME,
@@ -1036,6 +1145,7 @@ class App(QObject):
 
     def take_instance(self, lock: QLockFile, server: instance.Server) -> None:
         self.lock, self.server = lock, server
+        server.guide.connect(self._guide_from_assistant)
         if not server.listening:
             self.notify(
                 tr("The shortcut can't reach the app"),
@@ -1069,7 +1179,7 @@ class App(QObject):
         and a meeting edit that can't be saved (the meetings window closes here, saving the open meeting)."""
         if self.recording:
             question = tr("Recording in progress. Stop it and exit?")
-        elif self.busy_items or self.minutes_list:
+        elif self.busy_items or self.minutes_list or self._guides:
             question = tr(
                 "Transcription or minutes are in progress. Exit anyway? They stop; you can start them again from the "
                 "meeting list."

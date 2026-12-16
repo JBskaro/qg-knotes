@@ -115,6 +115,17 @@ costs nothing.
 
 <img src="docs/images/en/summary.png" alt="Summary of spending, meetings and hours">
 
+### Turn videos into illustrated guides
+
+Select up to 50 videos in the meetings list. Right-click and choose **Create video guide…** or
+**One guide from selected videos…**. Arrange the clips in order and approve at least one frame per video.
+The combined guide is saved with the first video.
+
+Use a vision model or a connected MCP assistant. The model receives the selected screenshots and available
+transcript text. Screenshots are not anonymized. Cloud requests may incur charges.
+Open the HTML guide in a browser to edit steps, replace screenshots, highlight details and save a copy.
+Export to Word or Markdown, or print to PDF.
+
 ### And also
 
 - **Minutes and transcript as a file.** PDF or Word from the Copy button. The client version has no timestamps and no
