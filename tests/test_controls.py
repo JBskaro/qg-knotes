@@ -58,9 +58,15 @@ def button(widget, label):
 
 
 class TestControls(unittest.TestCase):
-    @classmethod
-    def tearDownClass(cls):
-        # Release cyclic Qt wrappers on the GUI thread before later tests start worker threads.
+    def setUp(self):
+        self.addCleanup(self.release_windows, set(QApplication.topLevelWidgets()))
+
+    @staticmethod
+    def release_windows(existing):
+        # Destroy test-owned windows on the GUI thread before Python collects cyclic wrappers.
+        for widget in QApplication.topLevelWidgets():
+            if widget not in existing and widget.parentWidget() is None:
+                widget.deleteLater()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         gc.collect()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
