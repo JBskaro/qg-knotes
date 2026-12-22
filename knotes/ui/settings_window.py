@@ -57,7 +57,8 @@ class SettingsWindow(QWidget):
         self.connections["распознавание"].refresh_shared()
         self.recognition = RecognitionPage(self.editor, self.connections["распознавание"])
         self.minutes = MinutesPage(self.editor, self.connections["протоколы"])
-        self.meetings = MeetingsPage(self.editor)
+        self._meetings: MeetingsPage | None = None
+        self._meetings_slot = QWidget()
         self.program = ProgramPage(self.editor)
         self.program.restart.connect(self.restart)
         self.program.check_updates.connect(self.check_updates)
@@ -68,12 +69,12 @@ class SettingsWindow(QWidget):
             ("распознавание", style.MICROPHONE, self.recognition),
             ("протоколы", style.DOCUMENT, self.minutes),
             ("записи", style.FOLDER, RecordingsPage(self.editor)),
-            ("встречи", style.VIDEO, self.meetings),
+            ("встречи", style.VIDEO, self._meetings_slot),
             ("программа", style.SETTINGS, self.program),
         ]:
             self.editor.icons.append((QListWidgetItem(tr(SECTIONS[code]), self.sections), sign))
             self.pages.addWidget(page)
-        self.sections.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.sections.currentRowChanged.connect(self._select_section)
         self.pages.currentChanged.connect(self._fade_section)
         self.sections.setCurrentRow(0)
         self._build()
@@ -82,6 +83,22 @@ class SettingsWindow(QWidget):
     @property
     def settings(self) -> settings.Settings:
         return self.editor.settings
+
+    @property
+    def meetings(self) -> MeetingsPage:
+        if self._meetings is None:
+            first = len(self.editor.icons)
+            self._meetings = MeetingsPage(self.editor)
+            layout = QVBoxLayout(self._meetings_slot)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(self._meetings)
+            self._paint_icons(first)
+        return self._meetings
+
+    def _select_section(self, index: int) -> None:
+        if self.pages.widget(index) is self._meetings_slot:
+            _ = self.meetings  # enumerate audio devices only when the user opens this section
+        self.pages.setCurrentIndex(index)
 
     def _fade_section(self, index: int) -> None:
         if index >= 0:
@@ -102,7 +119,10 @@ class SettingsWindow(QWidget):
     def repaint_theme(self) -> None:
         """The style and the icons drawn in the text color follow the theme."""
         self.setStyleSheet(style.window_style())
-        for owner, sign in self.editor.icons:
+        self._paint_icons(0)
+
+    def _paint_icons(self, first: int) -> None:
+        for owner, sign in self.editor.icons[first:]:
             owner.setIcon(style.icon(sign, _ink()))  # type: ignore[attr-defined]
 
     def show_section(self, code: str) -> None:
@@ -171,5 +191,6 @@ class SettingsWindow(QWidget):
         for block in self.connections.values():
             block.save_fields()
         self.minutes.save_name()
-        self.meetings.calendar.save()
+        if self._meetings is not None:
+            self._meetings.calendar.save()
         super().closeEvent(event)

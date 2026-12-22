@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 
 from knotes import catalog, export, failures, minutes, transcript, system, kinds, tasks, video_guide
 from knotes.ui import export_dialog, style
+from knotes.ui.source_preview import Preview
 from knotes.language import tr
 
 log = logging.getLogger(__name__)
@@ -45,7 +46,8 @@ EMPTY, RUNNING, VIEWING, EDIT = range(4)
 SAVE_MS = 700  # an edit of the minutes is saved this long after the last key, as in the notepad
 READING_WIDTH = 780  # lines not across the whole window: a long line is hard for the eye to follow
 CAPTION_WIDTH = 440  # captions under the "Write minutes" button
-LONG_SECTION = 32  # a single large rich-text label asks Qt to lay out the whole section at several widths
+LONG_SECTION = 4  # larger rich-text labels repeatedly lay out all the items at several widths
+RECENT_SHEETS = 12
 SHADES = {
     "зеленый": "99,153,34",
     "синий": "55,138,221",
@@ -170,6 +172,8 @@ class MinutesView(QWidget):
     def __init__(self, folder: pathlib.Path, source_of: Callable[[], str]):
         super().__init__()
         self.folder, self._source_fn = folder, source_of
+        self.preview = Preview(self, folder)
+        self.preview.jump.connect(self.to_place)
         self._busy = False
         self._modified = False  # the edit differs from the file
         self._edit_base: str | None = None
@@ -184,10 +188,23 @@ class MinutesView(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.addLayout(self._buttons())
         column.addWidget(self.pages, 1)
-        self._watcher = QFileSystemWatcher([str(folder)], self)  # minutes saved by the AI assistant from outside
+        self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(self._file_changed)
         self._watcher.directoryChanged.connect(self.folder_changed)
         self._watcher.fileChanged.connect(self._file_changed)
+        self.switch_meeting(folder)
+
+    def switch_meeting(self, folder: pathlib.Path) -> None:
+        self.preview.dismiss()
+        with QSignalBlocker(self.edit_item):
+            self.edit_item.clear()
+        self._save_later.stop()
+        self._busy = self._modified = False
+        self._edit_base = self._rendered = None
+        self.save_problem = ""
+        self.folder = self.preview.folder = folder
+        self._watcher.addPath(str(folder))
+        self._watch_file()
         self.display()
 
     @property
@@ -296,17 +313,19 @@ class MinutesView(QWidget):
         return page
 
     def _view_page(self) -> QWidget:
-        self.sheet = QWidget()
+        self._sheets = QStackedWidget()
+        self._recent: dict[pathlib.Path, tuple[tuple, QScrollArea]] = {}
+        self.setFocusProxy(self._sheets)
+        return self._sheets
+
+    def _new_sheet(self) -> None:
+        self._paging = QScrollArea(self._sheets)
+        self.sheet = QWidget(self._paging.viewport())
         self.sheet.setMaximumWidth(READING_WIDTH)
-        self._sheet_column = QVBoxLayout(self.sheet)
-        self._sheet_column.setContentsMargins(4, 4, 12, 4)
-        self._sheet_column.setSpacing(10)
-        self._paging = QScrollArea()
         self._paging.setWidgetResizable(True)
         self._paging.setFrameShape(QFrame.Shape.NoFrame)
         self._paging.setWidget(self.sheet)
-        self.setFocusProxy(self._paging)  # arrows and Page Down scroll the minutes
-        return self._paging
+        self._sheets.addWidget(self._paging)
 
     def repaint_theme(self) -> None:
         """Block and quiet text colors follow the theme: open minutes are laid out again."""
@@ -330,16 +349,37 @@ class MinutesView(QWidget):
         rendered = (text, style.dark(), style.accent().name())
         if self._rendered == rendered:
             return
-        style.empty(self._sheet_column)
+        cached = self._recent.pop(self.folder, None)
+        if cached and cached[0] == rendered:
+            self._paging = cached[1]
+            self.sheet = self._paging.widget()
+        else:
+            if cached:
+                self._sheets.removeWidget(cached[1])
+                cached[1].deleteLater()
+            self._new_sheet()
+            self._fill_sheet(text)
+        self._recent[self.folder] = rendered, self._paging
+        self._sheets.setCurrentWidget(self._paging)
+        self.setFocusProxy(self._paging)
+        self._rendered = rendered
+        if len(self._recent) > RECENT_SHEETS:
+            _, old = self._recent.pop(next(iter(self._recent)))
+            self._sheets.removeWidget(old)
+            old.deleteLater()
+
+    def _fill_sheet(self, text: str) -> None:
+        column = QVBoxLayout(self.sheet)
+        column.setContentsMargins(4, 4, 12, 4)
+        column.setSpacing(10)
         start, parts = minutes.sections(text)
         if start:
-            self._sheet_column.addWidget(self._caption(_html_start(start)))
+            column.addWidget(self._caption(_html_start(start)))
         for section in parts:
             if minutes.for_analyst(section.heading):
-                self._sheet_column.addSpacing(14)
-            self._sheet_column.addWidget(self._section(section))
-        self._sheet_column.addStretch()
-        self._rendered = rendered
+                column.addSpacing(14)
+            column.addWidget(self._section(section))
+        column.addStretch()
 
     def _caption(self, text: str) -> QLabel:
         """Item text: timestamps are links, the text can be selected with the mouse to copy a piece."""
@@ -349,6 +389,7 @@ class MinutesView(QWidget):
         caption.setStyleSheet("font-size: 14px;")
         caption.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         caption.linkActivated.connect(self._by_link)
+        caption.linkHovered.connect(self.preview.hover)
         return caption
 
     def _section(self, section: minutes.Section) -> QFrame:
@@ -384,6 +425,7 @@ class MinutesView(QWidget):
         if len(items) >= LONG_SECTION:
             widget = SectionText(text, appearance)
             widget.anchorClicked.connect(lambda url: self._by_link(url.toString()))
+            widget.highlighted.connect(lambda url: self.preview.hover(url.toString()))
         else:
             widget = self._caption(text)
             widget.setStyleSheet(appearance)
@@ -431,10 +473,13 @@ class MinutesView(QWidget):
         self._message_timer.stop()
         self.result.setText(error if exists else "")  # price and model are in the summary, per meeting
 
-    def _file_changed(self, _path: str) -> None:
-        """The minutes file appeared or changed outside the program: show it, unless the user is editing."""
+    def _watch_file(self) -> None:
         if self.file.exists() and str(self.file) not in self._watcher.files():
             self._watcher.addPath(str(self.file))
+
+    def _file_changed(self, _path: str) -> None:
+        """The minutes file appeared or changed outside the program: show it, unless the user is editing."""
+        self._watch_file()
         if not self._busy and self.pages.currentIndex() != EDIT:
             self.display()
 
@@ -622,7 +667,16 @@ class MinutesView(QWidget):
         if not persistent:
             self._message_timer.start()
 
+    def scroll_position(self) -> int:
+        return self._paging.verticalScrollBar().value() if self._rendered else 0
+
+    def restore_scroll(self, value: int) -> None:
+        if self._rendered:
+            bar = self._paging.verticalScrollBar()
+            QTimer.singleShot(0, bar, lambda: bar.setValue(value))
+
     def _by_link(self, address: str) -> None:
+        self.preview.dismiss()
         second = address.removeprefix("#")
         if second.isdigit():
             self.to_place.emit(float(second))

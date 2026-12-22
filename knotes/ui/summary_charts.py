@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Summary charts, drawn by hand without a charting library: bars of costs and meeting hours by step, share strips
-of the breakdowns. A cost bar has two parts (speech and minutes), the current step is darker, hovering shows how much,
+of the breakdowns. A cost bar stacks expenses by kind, the current step is darker, hovering shows how much,
 which model and what share."""
 
 import math
@@ -15,10 +15,10 @@ from knotes.language import tr
 from knotes.ui import style
 
 CAPTION_PX = 40  # room a bar caption needs; when tighter, every second, third... bar is captioned
-# by theme (light, dark): for each bar part (speech, minutes), (normal, current step)
+# by theme (light, dark): for each bar part, (normal, current step)
 BAR_COLORS = {
-    False: (("#14958A", "#0F6E68"), ("#C27118", "#8A4F0E")),
-    True: (("#1F9C90", "#5CC2B8"), ("#C47F2C", "#E3AC66")),
+    False: (("#14958A", "#0F6E68"), ("#C27118", "#8A4F0E"), ("#7654B8", "#58349B")),
+    True: (("#1F9C90", "#5CC2B8"), ("#C47F2C", "#E3AC66"), ("#9D81DB", "#CAB0FF")),
 }
 
 

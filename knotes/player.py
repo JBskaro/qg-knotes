@@ -24,6 +24,7 @@ class Player:
     its own (empty error) or could not be played (what happened, to show the user)."""
 
     def __init__(self, audio: Callable[[], pa.PyAudio] = pa.PyAudio):
+        self.position = 0.0
         self._audio = audio
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -34,6 +35,7 @@ class Player:
 
     def play(self, folder: pathlib.Path, start: float, end: Callable[[str], None] | None = None) -> None:
         self.stop()
+        self.position = start
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._play, args=(folder, start, self._stop, end), daemon=True)
         self._thread.start()
@@ -70,7 +72,9 @@ class Player:
             for s in range(0, len(data), step):
                 if stop_.is_set():
                     break
-                stream.write(data[s : s + step])
+                part = data[s : s + step]
+                stream.write(part)
+                self.position += len(part) / (recognition.SAMPLE_RATE * 2)
             stream.stop_stream()
             stream.close()
         finally:

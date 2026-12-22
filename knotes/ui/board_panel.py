@@ -162,9 +162,6 @@ class TaskPanel(QFrame):
         self._error, self._warned, self._closing = "", False, False  # the last save failure and what it showed
         self._later = QTimer(self, singleShot=True, interval=500)
         self._later.timeout.connect(self.save)
-        self._fields()
-        self._build()
-        self.repaint_theme()
         self.hide()
 
     def _fields(self) -> None:
@@ -173,7 +170,7 @@ class TaskPanel(QFrame):
         self.heading = TextField("заголовок_задачи", language.tr("What needs to be done"), (30, 400), line=True)
         self.heading.textChanged.connect(self._later.start)
         self.status, self.priority, self.assignee = QComboBox(), QComboBox(), QComboBox()
-        for field, variants in ((self.status, state_options()), (self.priority, priority_options())):
+        for field, variants in ((self.status, self._status_options()), (self.priority, priority_options())):
             self._fill(field, variants)
             field.currentIndexChanged.connect(lambda _number: self.save())
         self.assignee.setEditable(True)
@@ -309,8 +306,10 @@ class TaskPanel(QFrame):
     def set_columns(self, columns: Sequence[projects.Column] | None) -> None:
         """The columns of the project board for the status list; None: the board of all projects, the three bases.
         The open card keeps its column if it is still there; the list changing is not an edit of the card."""
-        current = self.status.currentData()
         self._columns = {c.key: c for c in columns or ()}
+        if self.layout() is None:
+            return
+        current = self.status.currentData()
         self._fill(self.status, self._status_options())
         self.status.blockSignals(True)
         self.status.setCurrentIndex(max(0, self.status.findData(current)))
@@ -320,6 +319,8 @@ class TaskPanel(QFrame):
 
     def repaint_theme(self) -> None:
         """Status and priority signs and label colors follow the theme."""
+        if self.layout() is None:
+            return
         for field, variants in ((self.status, self._status_options()), (self.priority, priority_options())):
             for number, (_val, _row_label, icon) in enumerate(variants):
                 field.setItemIcon(number, icon)
@@ -340,6 +341,9 @@ class TaskPanel(QFrame):
         previous card was not saved: it stays in the panel."""
         if not self._release():
             return False
+        if self.layout() is None:
+            self._fields()
+            self._build()
         self.task, self._project, self._all_labels = task, project, labels
         template = task or tasks.Task(
             "", "", "", None, tasks.TASK, project, tasks.TODO, tasks.Source(None, tasks.MANUAL, datetime.date.today())
@@ -377,7 +381,8 @@ class TaskPanel(QFrame):
         self._all_labels = labels
         if at_card is not None and self._saved:
             self._labels = self._saved["labels"] = at_card
-        self._show_labels()
+        if self.layout() is not None:
+            self._show_labels()
 
     def _show_kind(self, task: tasks.Task) -> None:
         if self.task is None:
@@ -443,6 +448,9 @@ class TaskPanel(QFrame):
             return task
         tasks.edit(self.recordings, self.task.key, self._edit(edit_item))
         return tasks.refreshed(self.recordings, self.task) or self.task
+
+    def save_failed(self) -> bool:
+        return bool(self._error)
 
     def save(self) -> bool:
         """Saves what changed since last time to the board; a task without a text is not saved. True if saved."""

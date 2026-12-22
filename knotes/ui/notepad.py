@@ -623,8 +623,20 @@ class Notepad(QWidget):
             row.addWidget(tooltip)
         return row
 
+    def switch_meeting(self, folder: pathlib.Path, content: notes.Notes) -> None:
+        self._save_later.stop()
+        self.folder = self.review.folder = folder
+        self._spare = None
+        self.failure.hide()
+        self.review.playing(False)
+        self.review.search.clear()
+        self._show_view(0)
+        self._load(content)
+
     def load(self) -> None:
-        read_count = notes.read(self.folder)
+        self._load(notes.read(self.folder))
+
+    def _load(self, read_count: notes.Notes) -> None:
         self.agenda.set_(read_count.agenda)
         self.editor.set_(read_count.lines)
         self._loaded = read_count

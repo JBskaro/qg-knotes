@@ -207,6 +207,7 @@ class Frame:
     folder: pathlib.Path
     second: float
     jpeg: bytes = dataclasses.field(repr=False)
+    masks: tuple[tuple[tuple[int, ...], ...], ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -331,9 +332,12 @@ def _dialogue(folder: pathlib.Path, frames: list[Frame]) -> list[list[str]]:
     return groups
 
 
-def _answer(folder: pathlib.Path, params: minutes.Params, prompt: str, content: list[dict], cache: str) -> str:
+def _answer(
+    folder: pathlib.Path, params: minutes.Params, prompt: str, content: list[dict] | str, cache: str | tuple[str, int]
+) -> str:
     key = [params.service.address, params.model, params.retention, prompt, content]
     signature = hashlib.sha256(json.dumps(key, ensure_ascii=False).encode()).hexdigest()
+    cache, count = cache if isinstance(cache, tuple) else (cache, len(content) // 2)
     saved = folder / cache
     if cache and saved.is_file():
         try:
@@ -343,9 +347,9 @@ def _answer(folder: pathlib.Path, params: minutes.Params, prompt: str, content: 
         except (OSError, ValueError):
             pass
     raw, charge = minutes.request_text(params, prompt, content)
-    spending.write(folder, catalog.MINUTES_KIND, params.model, charge)
+    spending.write(folder, catalog.GUIDES, params.model, charge)
     if cache:
-        _parse(raw, len(content) // 2)
+        _parse(raw, count)
         transcript.write_text(saved, json.dumps({"id": signature, "raw": raw}, ensure_ascii=False))
     return raw
 
@@ -365,7 +369,9 @@ def _part(
         content.append({"type": "text", "text": text})
         image = base64.b64encode(frame.jpeg).decode("ascii")
         content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}})
-    raw = _answer(folder, params, prompt, content, ".video-step.json" if number or review else "")
+    raw = _answer(
+        folder, params, prompt, content, ".video-step.json" if number or review or params.guide_progress else ""
+    )
     if review:
         _parse(raw, len(frames))
         check = prompt + (
@@ -395,8 +401,8 @@ Merge repetitions at boundaries. Keep distinct actions and prerequisites in sour
 Use the leading step ID as "line" for each retained step. Keep the step aligned with its source image.
 Group related steps under the same chapter.
 """
-    raw, charge = minutes.request_text(params, prompt, hider.with_note(source) if hider else source)
-    spending.write(folders[0], catalog.MINUTES_KIND, params.model, charge)
+    content = hider.with_note(source) if hider else source
+    raw = _answer(folders[0], params, prompt, content, (".video-merge.json", len(steps)))
     summary, selected = _parse(raw, len(steps))
     restore = hider.restore if hider else str
     return restore(summary), [
@@ -423,6 +429,12 @@ def store(target: pathlib.Path, page: str, expected: str) -> None:
         transcript.write_text(target, page)
 
 
+def _advance(params: minutes.Params, completed: int, total: int) -> None:
+    providers.stop_on(params.cancel)()
+    if params.guide_progress:
+        params.guide_progress(completed, total)
+
+
 def compose(
     params: minutes.Params,
     frames: list[Frame],
@@ -446,16 +458,21 @@ def compose(
         raise providers.ProviderError(tr("The guide changed while it was being created. Your version was kept."))
     steps = []
     for number, chosen in enumerate(grouped.values(), 1):
+        _advance(params, number - 1, len(grouped) + int(combined))
         summary, local = _part(params, chosen, prompt, number if combined else 0, review)
         steps.extend(local)
     title = catalog.display_title(folder)
     if combined:
+        _advance(params, len(grouped), len(grouped) + 1)
         summary, steps = _merge(list(grouped), params, prompt, steps)
         title = tr("Illustrated summary") if digest else tr("Step-by-step guide")
     store(target, _document(title, summary, steps), current)
-    if combined or review:
+    if any((combined, review, params.guide_progress)):
         for part in grouped:
             with contextlib.suppress(OSError):
                 (part / ".video-step.json").unlink(missing_ok=True)
                 (part / ".video-review.json").unlink(missing_ok=True)
+    if combined:
+        with contextlib.suppress(OSError):
+            (folder / ".video-merge.json").unlink(missing_ok=True)
     return target

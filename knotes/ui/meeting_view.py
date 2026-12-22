@@ -6,14 +6,13 @@ Consecutive phrases of one person go under one name. A click on the time plays t
 phrase opens it for editing. A click on a time in the minutes or in the notes opens the transcript at that place.
 """
 
-import html
 import logging
 import pathlib
 import re
 from collections.abc import Callable
 from typing import cast
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QFocusEvent, QKeyEvent, QKeySequence, QMouseEvent, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -109,7 +108,7 @@ class PhraseRow(QLabel):
         self.setWordWrap(True)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setContentsMargins(self.TIME_WIDTH, 1, 0, 1)
         self.setToolTip(tr("Double-click to edit the text, right-click to add a note here"))
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -169,10 +168,12 @@ class PhraseRow(QLabel):
         )
         if not found:
             if not self._plain:
-                self.setText(html.escape(self.phrase_text))
+                self.setTextFormat(Qt.TextFormat.PlainText)
+                self.setText(self.phrase_text)
                 self._plain = True
             return 0
         self._plain = False
+        self.setTextFormat(Qt.TextFormat.RichText)
         self.setText(marked)
         return found
 
@@ -216,7 +217,8 @@ class PhraseRow(QLabel):
             self.fixed.emit(self.number, self.phrase_text)
 
 
-PAGE_ROWS = 24
+PAGE_ROWS = 16
+RECENT_TRANSCRIPTS = 12
 
 
 def _transcript_pages(blocks: list[dict], only: str | None) -> list[list[dict]]:
@@ -247,10 +249,11 @@ def _transcript_pages(blocks: list[dict], only: str | None) -> list[list[dict]]:
 
 
 class TranscriptPage(QWidget):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
         self.column = QVBoxLayout(self)
         self.column.setContentsMargins(0, 0, 0, 0)
+        self.column.setSpacing(1)
         self.rows: dict[int, PhraseRow] = {}
         self.marks: dict[int, QWidget] = {}
         self.chips: list[tuple[str, QLabel]] = []
@@ -268,8 +271,9 @@ class MeetingView(QWidget):
     ask_assistant = Signal(pathlib.Path)  # the minutes by the user's own AI assistant: copy the request to it
     expand = Signal()  # read at full window width: hide or bring back the projects and the list
     closed = Signal()  # the meeting closed: the program forgets it at once, not when Qt deletes the widget
+    take_note = Signal()
     tab_shown = Signal(str)  # a tab shown after opening: the next meeting opens on it
-    _played_out = Signal(str)
+    _played_out = Signal(object, str)
 
     def __init__(
         self,
@@ -284,6 +288,7 @@ class MeetingView(QWidget):
         super().__init__()
         self.folder, self.in_notepad, self._minutes_source = folder, in_notepad, minutes_source
         self._transcript_blocks: list[dict] = []
+        self._recent_transcripts: dict[pathlib.Path, tuple[tuple, list[dict]]] = {}
         self._phrase_data: dict[int, tuple[float, str]] = {}
         self._page_data: list[list[dict]] = []
         self._phrase_pages: dict[int, int] = {}
@@ -299,9 +304,8 @@ class MeetingView(QWidget):
         self._size_of = QApplication.font().pointSize()  # phrase size in points, changed by A− and A+
         self._playing: int | None = None
         self.player = Player()
-        self._played_out.connect(self._playback_end)
+        self._played_out.connect(lambda source, error: self._playback_end(error) if source is self.player else None)
         self._build(projects or [], tab)
-        self.repaint_theme()
         self.refresh()
         self.setFocus()  # not in the title field: otherwise stray typing would rename the meeting
 
@@ -338,6 +342,7 @@ class MeetingView(QWidget):
         self.minutes.compose.connect(self._compose_with_notes)
         self.minutes.ask_assistant.connect(self._ask_with_notes)
         self.minutes.to_place.connect(self.show_place)
+        self.minutes.preview.listen.connect(self._listen_at_note)
         self.minutes.changed.connect(self.meeting_changed)
         self.minutes.folder_changed.connect(lambda _: self.guide_in_progress(self._guide_busy))
         self.notepad = Notepad(self.folder)
@@ -349,12 +354,50 @@ class MeetingView(QWidget):
         for page in self._pages.values():
             self.contents_.addWidget(page)
         column.addWidget(self.contents_, 1)
+        self._open_tab(tab)
+
+    def _open_tab(self, tab: str) -> None:
         try:
             self.show_tab(self._closest_tab(tab))
         except (OSError, ValueError) as error:  # ValueError: a file not in UTF-8; the meeting opens anyway
             log.warning("meeting %s opens on the minutes, its transcript was not built: %s", self.folder.name, error)
             self.show_tab(MINUTES)
         self.show_participants(False)
+
+    def switch_meeting(self, folder: pathlib.Path, projects: list[str], tab: str, in_notepad: bool) -> bool:
+        content = notes.read(folder)
+        self.setFocus()
+        if not self._finish_meeting():
+            return False
+        self._reset_transcript()
+        self.folder = folder
+        self.in_notepad = in_notepad
+        self.problem.hide()
+        self.resume_button.hide()
+        self.player = Player()
+        self.video.clear()
+        self.video.video = folder / screen.VIDEO_FILE
+        self._guide_busy = False
+        self.project.clear()
+        self.project.addItems(["", *projects])
+        self.notepad.switch_meeting(folder, content)
+        self.minutes.switch_meeting(folder)
+        with QSignalBlocker(self):
+            self._open_tab(tab)
+        self.refresh()
+        return True
+
+    def _reset_transcript(self) -> None:
+        self._built = self._playing = self._only = None
+        self.search.clear()
+        self._search_delay.stop()
+        self._transcript_blocks = []
+        self._page_data = []
+        self._phrase_data.clear()
+        self._phrase_pages.clear()
+        self._mark_pages.clear()
+        self.scroll_area.set_pages([], 0)
+        self._light_up(0)
 
     def _compose_with_notes(self) -> None:
         if not self._save_notes():
@@ -412,6 +455,7 @@ class MeetingView(QWidget):
         top = QHBoxLayout()
         top.addWidget(self.title, 1)
         top.addWidget(self.tabs)
+        top.addWidget(style.icon_button(style.NOTE, tr("New note beside"), self.take_note.emit))
         top.addWidget(self.full_width_button)
         self.summary = QLabel()
         self.summary.setObjectName("второй_текст")
@@ -421,6 +465,10 @@ class MeetingView(QWidget):
         details = QHBoxLayout()  # the project next to the date: the top line stays short in a narrow column
         details.addWidget(self.project)
         details.addWidget(self.summary, 1)
+        self.resume_button = QPushButton()
+        self.resume_button.hide()
+        self.resume_button.clicked.connect(self._resume_playback)
+        details.addWidget(self.resume_button)
         header = QVBoxLayout()
         header.setSpacing(2)
         header.addLayout(top)
@@ -466,19 +514,19 @@ class MeetingView(QWidget):
         self.participants_button.setCheckable(True)
         self.participants_button.toggled.connect(self.show_participants)
         row.addWidget(self.participants_button)
-        file, video = self.folder / transcript.TRANSCRIPT, self.folder / screen.VIDEO_FILE
         more = style.more_button(
             [
                 (
                     tr("Open in Notepad") if self.in_notepad else tr("Open file"),
-                    lambda: system.open_text(file, self.in_notepad),
+                    lambda: system.open_text(self.folder / transcript.TRANSCRIPT, self.in_notepad),
                 ),
-                *([(tr("Open the video"), lambda: system.open_view(video))] if video.is_file() else []),
+                (tr("Open the video"), lambda: system.open_view(self.video.video)),
                 (tr("Save as file (PDF, Word)…"), self._save_file),
                 (tr("Open folder"), lambda: system.open_view(self.folder)),
                 (tr("Transcribe again"), lambda: self.recognize.emit(self.folder)),
             ]
         )
+        self.file_action, self.video_action = more.menu().actions()[:2]
         self.guide_action = more.menu().addAction(tr("Create video guide…"), self._make_guide)
         row.addWidget(more)
         for key_seq, action in (
@@ -492,10 +540,6 @@ class MeetingView(QWidget):
         return row
 
     def repaint_theme(self) -> None:
-        self.setStyleSheet(
-            style.window_style() + "QToolButton#время_фразы { border: none; padding: 1px 4px; "
-            "font-size: 12px; min-width: 64px; text-align: left; }"
-        )
         self.minutes.repaint_theme()
 
     # --- contents -------------------------------------------------------------------------------------------
@@ -525,6 +569,8 @@ class MeetingView(QWidget):
         self.title.setCursorPosition(0)  # a title longer than the field shows its beginning
         self.project.setEditText(meeting.project if meeting else "")
         self.summary.setText(self._summary())
+        self.file_action.setText(tr("Open in Notepad") if self.in_notepad else tr("Open file"))
+        self.video_action.setVisible(self.video.video.is_file())
         self.video.reload()
         self.guide_in_progress(self._guide_busy)
         if self.tab() == TRANSCRIPT:
@@ -551,9 +597,16 @@ class MeetingView(QWidget):
         position = self.scroll_area.verticalScrollBar().value()
         self.player.stop()
         self._playing = None
-        self._participants = transcript.participants(self.folder)
         self._speaker_names, self._audio_available = transcript.names(self.folder), sources[-1]
-        self._transcript_blocks = transcript.blocks(self.folder, notes.with_minutes(self.folder))
+        cached = self._recent_transcripts.pop(self.folder, None)
+        if cached and cached[0] == sources:
+            self._transcript_blocks = cached[1]
+        else:
+            self._transcript_blocks = transcript.blocks(self.folder, notes.with_minutes(self.folder))
+        self._recent_transcripts[self.folder] = sources, self._transcript_blocks
+        if len(self._recent_transcripts) > RECENT_TRANSCRIPTS:
+            self._recent_transcripts.pop(next(iter(self._recent_transcripts)))
+        self._participants = list(dict.fromkeys(b["кто"] for b in self._transcript_blocks if "кто" in b))
         self._phrase_data = {
             number: (start, text) for block in self._transcript_blocks for number, start, text in block.get("фразы", ())
         }
@@ -589,7 +642,7 @@ class MeetingView(QWidget):
         self._light_up(self._current, jump=False)
 
     def _create_page(self, index: int) -> QWidget:
-        page = TranscriptPage()
+        page = TranscriptPage(self.text)
         blocks = self._page_data[index]
         for block in blocks:
             if "метка" in block:
@@ -622,12 +675,10 @@ class MeetingView(QWidget):
         return " · ".join(parts)
 
     def _add_block(self, page: TranscriptPage, block: dict) -> None:
-        widget = QWidget()
-        column = QVBoxLayout(widget)
-        column.setContentsMargins(0, 0 if block["continued"] else 6, 0, 6)
-        column.setSpacing(1)
+        column = page.column
         who, participants = block["кто"], self._participants
         if not block["continued"]:
+            column.addSpacing(6)
             name = style.caption(self._speaker_names.get(who) or participant_caption(who))
             name.setStyleSheet(style.participant_chip(participants.index(who) if who in participants else 0))
             page.chips.append((who, name))
@@ -645,7 +696,7 @@ class MeetingView(QWidget):
                 row.show_time(True)
             self._highlight_row(row)
             column.addWidget(row)
-        page.column.addWidget(widget)
+        column.addSpacing(6)
 
     def _add_label(self, page: TranscriptPage, block: dict) -> None:
         """A ★ mark or a ✎ note among the phrases; right-click to delete."""
@@ -840,6 +891,7 @@ class MeetingView(QWidget):
             row.show_time(False)
 
     def _play(self, row: PhraseRow) -> None:
+        self.resume_button.hide()
         old, self._playing = self._playing, None
         self.player.stop()
         self.video.stop()
@@ -848,7 +900,7 @@ class MeetingView(QWidget):
             return
         self._playing, row.playing = row.number, True
         row.show_time(True)
-        self.player.play(self.folder, row.start, self._played_out.emit)
+        self._play_audio(row.start)
         self.video.play(row.start, player.LENGTH_S)  # frames play along with the phrase sound
 
     def _show_note_place(self, seconds: float) -> None:
@@ -858,13 +910,18 @@ class MeetingView(QWidget):
             self._listen_at_note(seconds)
 
     def _listen_at_note(self, seconds: float) -> None:
+        self.resume_button.hide()
         if self.player.playing:
             self.player.stop()
             self.video.stop()
             self.notepad.review.playing(False)
             return
-        self.player.play(self.folder, seconds, self._played_out.emit)
+        self._play_audio(seconds)
         self.notepad.review.playing(True)
+
+    def _play_audio(self, seconds: float) -> None:
+        source = self.player
+        source.play(self.folder, seconds, lambda error: self._played_out.emit(source, error))
 
     def _playback_end(self, error: str) -> None:
         self.notepad.review.playing(False)
@@ -1013,6 +1070,23 @@ class MeetingView(QWidget):
         self.participants_button.setChecked(on)
         self.participants_button.blockSignals(False)
 
+    def restore_position(self, minutes: int, scroll: int, audio: int) -> None:
+        self.minutes.restore_scroll(minutes)
+        folder = self.folder
+        QTimer.singleShot(
+            0, self, lambda: self.scroll_area.verticalScrollBar().setValue(scroll) if self.folder == folder else None
+        )
+        if audio and (meeting := catalog.meeting(self.folder)) and meeting.has_audio:
+            self.player.position = audio
+            self.resume_button.setText(tr("Resume at {time}", time=transcript.time(audio)))
+            self.resume_button.show()
+
+    def _resume_playback(self):
+        second = self.player.position
+        self.show_place(second)
+        self._listen_at_note(second)
+        self.resume_button.hide()
+
     def show_place(self, seconds: float) -> None:
         """A place from the minutes on the transcript tab: the phrase at that time is highlighted (the first one that
         starts no earlier). Back to the minutes with its tab or Ctrl+3, the minutes stay where they were read."""
@@ -1080,17 +1154,22 @@ class MeetingView(QWidget):
             self.problem.show()
             return failures.text(error)
 
+    def _finish_meeting(self) -> bool:
+        problem = " ".join(p for p in (self._save_minutes(), self._save_notes()) if p)
+        if problem and not self._close_anyway(problem):
+            return False
+        self.player.stop()
+        self.video.stop()
+        self.minutes.stop_watching()
+        return True
+
     def closeEvent(self, event: QCloseEvent) -> None:
         """The minutes edit and the notes are saved; what cannot be saved is asked about, not lost silently. The
         program is told the meeting closed whatever happens while saving: then a click opens it again."""
         try:
-            problem = " ".join(p for p in (self._save_minutes(), self._save_notes()) if p)
-            if problem and not self._close_anyway(problem):
+            if not self._finish_meeting():
                 event.ignore()
                 return
-            self.player.stop()
-            self.video.stop()
-            self.minutes.stop_watching()
             super().closeEvent(event)
         finally:
             if event.isAccepted():

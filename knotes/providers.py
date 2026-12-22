@@ -502,11 +502,12 @@ def _no_retention() -> ProviderError:
     )
 
 
-def model_answer(provider: Provider, key: str, body: dict) -> tuple[str, Charge]:
+def model_answer(provider: Provider, key: str, body: dict, cancel: threading.Event | None = None) -> tuple[str, Charge]:
     """Request to the language model (chat/completions): the response text and the cost, if the service reports it."""
     _check_address(provider.address, PLAIN_TRANSCRIPT)
     title = provider.title
-    code, text = _send_json(key, body, point(provider, "/chat/completions"))
+    endpoint = point(provider, "/chat/completions")
+    code, text = _send_json(key, body, endpoint, cancel) if cancel else _send_json(key, body, endpoint)
     if code == 404 and (body.get("provider") or {}).get("data_collection") == "deny":
         raise _no_retention()
     if code != 200:

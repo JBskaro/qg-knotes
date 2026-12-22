@@ -4,7 +4,7 @@
 import pathlib
 import threading
 
-from PySide6.QtCore import QSize, Qt, Signal, QSignalBlocker
+from PySide6.QtCore import QSize, Qt, Signal, QSignalBlocker, QThreadPool, QTimer
 from PySide6.QtGui import QIcon, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -25,6 +25,9 @@ from PySide6.QtWidgets import (
 
 from knotes import catalog, transcript, video_guide
 from knotes.language import tr
+from knotes.ui import frame_edit
+from knotes.ui.background import run_in_background
+from knotes import privacy, screen_privacy, failures
 
 
 def order(parent: QWidget, folders: list[pathlib.Path]) -> list[pathlib.Path]:
@@ -70,6 +73,7 @@ class Preparation(QProgressDialog):
         self.setMinimumWidth(360)
         self.folders = folders
         self.expected = ""
+        self.resume: dict = {}
         self.stopped = threading.Event()
         self.canceled.connect(self.stopped.set)
         self.progress.connect(self._progress)
@@ -86,7 +90,10 @@ class Preparation(QProgressDialog):
             if self.stopped.is_set():
                 break
             self.progress.emit(i)
-            frames.extend(video_guide.prepare(folder, self.stopped))
+            if self.resume.get("frames"):
+                frames.extend(frame_edit.resume(folder, self.resume["frames"], self.stopped))
+            else:
+                frames.extend(video_guide.prepare(folder, self.stopped))
         if not self.stopped.is_set():
             name = video_guide.COMBINED if len(self.folders) > 1 else video_guide.FILE
             self.expected = video_guide.version(self.folders[0] / name)
@@ -94,10 +101,18 @@ class Preparation(QProgressDialog):
 
 
 class Preview(QDialog):
+    scanned = Signal(int)
+    checkpoint = Signal(dict)
+
     def __init__(self, parent: QWidget, frames: list[video_guide.Frame], server: str, model: str, exists: bool):
         super().__init__(parent)
         self.assistant = not server
         self.frames = frames
+        self.pending = QTimer(self, interval=650, singleShot=True)
+        self.pending.timeout.connect(self._checkpoint)
+        self.trusted_names: tuple[str, ...] = ()
+        self.scanning: threading.Event | None = None
+        self.finished.connect(self._stop_scan)
         self.sources = list(dict.fromkeys(f.folder for f in frames))
         self.setWindowTitle(tr("Video guide"))
         self.resize(900, 625)
@@ -115,23 +130,159 @@ class Preview(QDialog):
         row.addWidget(self.listing)
         row.addWidget(self.picture, 1)
         layout.addLayout(row, 1)
-        titles = {f: catalog.display_title(f) for f in self.sources}
-        for frame in frames:
-            pixmap = QPixmap()
-            pixmap.loadFromData(frame.jpeg)
-            stamp = transcript.time(frame.second)
-            if len(self.sources) > 1:
-                stamp = f"{self.sources.index(frame.folder) + 1} · {stamp}"
-            item = QListWidgetItem(QIcon(pixmap.scaledToWidth(124)), stamp)
-            item.setToolTip(titles[frame.folder])
-            item.setCheckState(Qt.CheckState.Checked)
-            self.listing.addItem(item)
+        self.titles = {f: catalog.display_title(f) for f in self.sources}
+        for i in range(len(frames)):
+            self.listing.addItem(self._item(i, True))
+        self._edit_controls(layout)
         self._verification(layout, server, exists)
         self._buttons(layout)
         self.listing.currentRowChanged.connect(self.refresh_image)
         self.listing.itemChanged.connect(self.refresh_action)
         self.model.textChanged.connect(self.refresh_action)
         self.listing.setCurrentRow(0)
+        self.review.toggled.connect(self._schedule)
+        self.kind.currentIndexChanged.connect(self._schedule)
+        self.refresh_action()
+
+    def _schedule(self) -> None:
+        if not self.assistant:
+            self.pending.start()
+
+    def _checkpoint(self) -> None:
+        if self.send.isEnabled() and self.isVisible():
+            self.checkpoint.emit(self.options())
+
+    def _item(self, index: int, checked: bool) -> QListWidgetItem:
+        frame = self.frames[index]
+        pixmap = QPixmap()
+        pixmap.loadFromData(frame.jpeg)
+        stamp = transcript.time(frame.second)
+        if len(self.sources) > 1:
+            stamp = f"{self.sources.index(frame.folder) + 1} · {stamp}"
+        item = QListWidgetItem(QIcon(pixmap.scaledToWidth(124)), stamp)
+        item.setToolTip(self.titles[frame.folder])
+        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        return item
+
+    def _edit_controls(self, layout: QVBoxLayout) -> None:
+        controls = QHBoxLayout()
+        self.edit = QPushButton(tr("Edit frame"))
+        self.edit.clicked.connect(self._edit)
+        self.listing.itemDoubleClicked.connect(self._edit)
+        self.auto = QPushButton(tr("Mask personal data"))
+        self.auto.clicked.connect(self._scan)
+        self.scanned.connect(self._scanned)
+        self.info = QLabel()
+        self.info.setTextFormat(Qt.TextFormat.PlainText)
+        self.info.setWordWrap(True)
+        controls.addWidget(self.edit)
+        controls.addWidget(self.auto)
+        controls.addWidget(self.info, 1)
+        layout.addLayout(controls)
+
+    def restore_options(self, options: dict) -> None:
+        self.review.setChecked(bool(options.get("review")))
+        self.kind.setCurrentIndex(int(bool(options.get("digest"))))
+        if isinstance(options.get("model"), str):
+            self.model.setText(options["model"])
+        if options.get("frames"):
+            self.info.setText(tr("Restored your selected frames. Review them before sending."))
+
+    def options(self) -> dict:
+        frames: dict[str, list] = {}
+        for frame in self.selected():
+            frames.setdefault(frame.folder.name, []).append(frame_edit.snapshot(frame))
+        return dict(
+            frames=frames,
+            digest=self.kind.currentIndex() == 1,
+            review=self.review.isChecked(),
+            model=self.model.text().strip(),
+            assistant=self.assistant,
+        )
+
+    def _edit(self) -> None:
+        index = self.listing.currentRow()
+        if index < 0 or self.scanning:
+            return
+        dialog = frame_edit.Editor(self, self.frames[index])
+        try:
+            if dialog.exec():
+                self._apply(index, dialog.output(), dialog.append)
+        finally:
+            dialog.deleteLater()
+
+    def _apply(self, index: int, frame: video_guide.Frame, append: bool) -> None:
+        others = [f for i, f in enumerate(self.frames) if f.folder == frame.folder and (append or index != i)]
+        if any(abs(f.second - frame.second) < 0.001 for f in others):
+            self.info.setText(tr("This time is already in the list."))
+            return
+        with QSignalBlocker(self.listing):
+            checked = append or self.listing.item(index).checkState() == Qt.CheckState.Checked
+            if not append:
+                self.frames.pop(index)
+                self.listing.takeItem(index)
+            group = self.sources.index(frame.folder)
+            pos = sum((self.sources.index(f.folder), f.second) < (group, frame.second) for f in self.frames)
+            self.frames.insert(pos, frame)
+            self.listing.insertItem(pos, self._item(pos, checked))
+            self.listing.setCurrentRow(pos)
+        self.info.clear()
+        self.refresh_image()
+        self.refresh_action()
+
+    def _stop_scan(self) -> None:
+        if self.scanning:
+            self.scanning.set()
+
+    def _scanned(self, n: int) -> None:
+        if self.scanning:
+            self.info.setText(tr("Scanning on this computer… {count}", count=n))
+
+    def _scan(self) -> None:
+        if self.scanning:
+            self.scanning.set()
+            return
+        selected = self.selected()
+        if not selected:
+            return
+        stop = self.scanning = threading.Event()
+        self.edit.setEnabled(False)
+        self.listing.setEnabled(False)
+        self.auto.setText(tr("Stop scanning"))
+        self._scanned(0)
+        self.refresh_action()
+        names = self.trusted_names
+        advance = self.scanned.emit
+
+        def work() -> dict:
+            people = (
+                tuple(name for f in dict.fromkeys(s.folder for s in selected) for name in privacy.people(f, "", ()))
+                + names
+            )
+            found = screen_privacy.scan([f.jpeg for f in selected], people, stop, advance)
+            return {id(f): frame_edit.masked(f, boxes) for f, boxes in zip(selected, found, strict=True) if boxes}
+
+        run_in_background(QThreadPool.globalInstance(), work, self._scan_done)
+
+    def _scan_done(self, result: object) -> None:
+        cancelled = self.scanning.is_set()
+        self.scanning = None
+        self.edit.setEnabled(True)
+        self.listing.setEnabled(True)
+        self.auto.setText(tr("Mask personal data"))
+        if cancelled or isinstance(result, Exception):
+            self.info.setText(tr("Cancelled") if cancelled else failures.text(result))
+        else:
+            current = self.listing.currentRow()
+            with QSignalBlocker(self.listing):
+                for i, frame in enumerate(self.frames):
+                    if id(frame) in result:
+                        self.frames[i] = result[id(frame)]
+                        self.listing.takeItem(i)
+                        self.listing.insertItem(i, self._item(i, True))
+                self.listing.setCurrentRow(current)
+            self.info.setText(tr("Frames masked: {count}. Check for missed details.", count=len(result)))
+            self.refresh_image()
         self.refresh_action()
 
     def _selection_controls(self) -> QHBoxLayout:
@@ -148,6 +299,8 @@ class Preview(QDialog):
         return row
 
     def _select(self, state: Qt.CheckState) -> None:
+        if self.scanning:
+            return
         with QSignalBlocker(self.listing):
             for i in range(self.listing.count()):
                 self.listing.item(i).setCheckState(state)
@@ -179,13 +332,14 @@ class Preview(QDialog):
 
     def _notice(self, server: str, exists: bool) -> str:
         notice = tr(
-            "The transcript and checked frames will be sent to {server}. Images are not anonymized. "
+            "The transcript and checked frames will be sent to {server}. Check for sensitive data before sending. "
             "Your provider may charge for this request.",
             server=server,
         )
         if self.assistant:
             notice = tr(
-                "Share the transcript and checked images with the connected assistant? Images are not anonymized. "
+                "Share the transcript and checked images with the connected assistant? "
+                "Check for sensitive data before sending. "
                 "The assistant can save the guide here. No request to the minutes provider."
             )
         else:
@@ -231,6 +385,7 @@ class Preview(QDialog):
         return [f for i, f in enumerate(self.frames) if self.listing.item(i).checkState() == Qt.CheckState.Checked]
 
     def refresh_action(self) -> None:
+        self._schedule()
         selected = self.selected()
         included = {f.folder for f in selected}
         missing = next((i for i, f in enumerate(self.sources, 1) if f not in included), None)
@@ -241,4 +396,9 @@ class Preview(QDialog):
         else:
             text = tr("Selected frames: {count} of {total}", count=len(selected), total=len(self.frames))
         self.count.setText(text)
-        self.send.setEnabled(bool(not missing and (self.assistant or self.model.text().strip())))
+        over = any(sum(s.folder == f for s in selected) > video_guide.LIMIT for f in included)
+        if over:
+            self.count.setText(tr("Select up to {count} frames per video.", count=video_guide.LIMIT))
+        self.send.setEnabled(
+            bool(not self.scanning and not over and not missing and (self.assistant or self.model.text().strip()))
+        )

@@ -11,6 +11,7 @@ another language the model gets its headings and template phrases, and the progr
 """
 
 import dataclasses
+import threading
 import functools
 import hashlib
 import json
@@ -69,6 +70,8 @@ class Params:
     retention: bool = False
     hide_data: bool = True  # personal data goes to a cloud model as labels
     hide_names: bool = False
+    cancel: threading.Event | None = dataclasses.field(default=None, compare=False)
+    guide_progress: Callable[[int, int], None] | None = dataclasses.field(default=None, compare=False)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -412,6 +415,9 @@ def request_text(params_: Params, instruction_: str, content: str | list[dict]) 
     }
     if s.kind == "openrouter":
         body["provider"] = {"data_collection": "allow" if params_.retention else "deny"}
+    if params_.cancel is not None:
+        providers.stop_on(params_.cancel)()
+        return providers.model_answer(s, params_.key, body, params_.cancel)
     return providers.model_answer(s, params_.key, body)
 
 

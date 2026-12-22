@@ -41,6 +41,7 @@ DAYS_BY_DAY, DAYS_BY_WEEK = 45, 100  # a shorter period: chart by days, by weeks
 KINDS = {
     catalog.SPEECH: "распознавание",
     catalog.MINUTES_KIND: "протоколы",
+    catalog.GUIDES: "протоколы",
 }  # spending kind: the function whose presets know the model
 
 
@@ -48,9 +49,14 @@ KINDS = {
 class Outcome:
     meetings_count: int = 0
     seconds: float = 0.0
-    cost: float = 0.0  # everything: speech recognition and minutes
+    cost: float = 0.0
     minutes_list: float = 0.0
-    by_models: tuple[tuple[str, str, float], ...] = ()  # (speech or minutes, model, how much)
+    by_models: tuple[tuple[str, str, float], ...] = ()
+    guides: float = 0.0
+
+    @property
+    def speech(self) -> float:
+        return max(0.0, self.cost - self.minutes_list - self.guides)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -172,6 +178,7 @@ def result(
         sum(t_.how_many for t_ in custom_items),
         sum(t_.how_many for t_ in custom_items if t_.kind == catalog.MINUTES_KIND),
         tuple(by_models),
+        sum(t_.how_many for t_ in custom_items if t_.kind == catalog.GUIDES),
     )
 
 
@@ -209,8 +216,11 @@ def by_meetings(
 
 
 def by_kinds(result_: Outcome) -> list[tuple[str, float]]:
-    """How much went to speech and how much to minutes: the parts of a spending chart bar."""
-    return [(catalog.SPEECH, result_.cost - result_.minutes_list), (catalog.MINUTES_KIND, result_.minutes_list)]
+    """The parts of a spending chart bar, in legend order."""
+    parts = [(catalog.SPEECH, result_.speech), (catalog.MINUTES_KIND, result_.minutes_list)]
+    if result_.guides:
+        parts.append((catalog.GUIDES, result_.guides))
+    return parts
 
 
 def models(result_: Outcome) -> list[tuple[str, str, float, float]]:

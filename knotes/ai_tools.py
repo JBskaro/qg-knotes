@@ -384,8 +384,7 @@ def get_meeting_notes(meeting: str) -> dict:
 
 
 def get_costs(project: str | None = None, date_from: str | None = None, date_to: str | None = None) -> dict:
-    """As in the summary: total, speech and minutes, by model and by meeting, in dollars; money counts on the day it
-    was spent."""
+    """Costs by currency, operation, model and meeting. Top-level amounts remain in USD for older clients."""
     recordings = settings.load().recordings
     meetings = catalog.list_(recordings)
     expenses_ = [t_ for t_ in spending.list_(recordings, meetings) if project is None or t_.project == project]
@@ -405,7 +404,8 @@ def _cost_details(meetings: list, expenses_: list, s: datetime.date | None, by: 
     result = summary.result(meetings, s, by, expenses_)
     return {
         "всего": round(result.cost, 4),
-        "речь": round(result.cost - result.minutes_list, 4),
+        "речь": round(result.speech, 4),
+        "видеоинструкции": round(result.guides, 4),
         "протоколы": round(result.minutes_list, 4),
         "по_моделям": [
             {"вид": kind, "модель": name, "сколько": round(how_many, 4), "доля": round(share, 3)}
@@ -419,7 +419,8 @@ def _cost_details(meetings: list, expenses_: list, s: datetime.date | None, by: 
                     "название": s_.title,
                     "дата": f"{s_.date:%Y-%m-%d}",
                     "удалена": s_.folder is None,
-                    "речь": round(s_.result.cost - s_.result.minutes_list, 4),
+                    "речь": round(s_.result.speech, 4),
+                    "видеоинструкции": round(s_.result.guides, 4),
                     "протокол": round(s_.result.minutes_list, 4),
                     "всего": round(s_.result.cost, 4),
                 },

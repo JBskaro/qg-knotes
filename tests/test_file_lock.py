@@ -219,8 +219,8 @@ class TestEditsAtOnce(_Meeting):
     def test_minutes_composed_in_window_during_assistant_edit(self):
         """The window's new minutes are either the current ones or kept as the previous ones, never gone."""
         (self.folder / minutes.FILE).write_text("# Черновик\n", encoding="utf-8")
-        params = mock.Mock(service=mock.Mock(key_needed=False, address="http://localhost:1/v1", kind="чат"))
-        params.model, params.key = "м", ""
+        service = mock.Mock(key_needed=False, address="http://localhost:1/v1", kind="чат")
+        params = minutes.Params(service, "", "м", "")
         with (
             mock.patch.object(
                 minutes.providers, "model_answer", return_value=("# Протокол окна\n", providers.Charge(0.0))

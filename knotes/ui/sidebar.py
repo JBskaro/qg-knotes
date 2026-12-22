@@ -24,6 +24,7 @@ from knotes.language import tr_key, tr
 SECTIONS = (
     ("блокнот", style.NOTE, tr_key("Notebook")),
     ("задачи", style.TASKS, tr_key("Задачи")),
+    ("инструкции", style.BOOK, tr_key("Guides")),
 )
 MEETINGS = (("встречи", style.VIDEO, tr_key("All meetings")),)
 BOTTOM = (
@@ -47,8 +48,8 @@ class _SectionList(QListWidget):
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
 
     def sizeHint(self) -> QSize:
-        height = sum(self.sizeHintForRow(number) for number in range(self.count())) + 2 * self.frameWidth()
-        return QSize(super().sizeHint().width(), height + 4)
+        height = sum(self.sizeHintForRow(n) for n in range(self.count()) if not self.isRowHidden(n))
+        return QSize(super().sizeHint().width(), height + 2 * self.frameWidth() + 4)
 
     def minimumSizeHint(self) -> QSize:
         return QSize(0, self.sizeHint().height())
@@ -191,7 +192,7 @@ class SidebarPanel(QFrame):
         for code, _, row_label in (*SECTIONS, *MEETINGS, *BOTTOM):
             if code == "свернуть" and self.collapsed:
                 row_label = tr_key("Развернуть")
-            text = tr(row_label) + (f"  ({self._counts[code]})" if code in self._counts else "")
+            text = tr(row_label) + (f"  ({self._counts[code]})" if self._counts.get(code) else "")
             element = self.element(code)
             element.setText("" if self.collapsed else text)
             element.setToolTip(text if self.collapsed else "")

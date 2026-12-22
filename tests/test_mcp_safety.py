@@ -166,8 +166,8 @@ class TestMeetingTools(unittest.TestCase):
     def test_compose_moves_old_notes_first(self):
         self._long_meeting(3)
         transcript.mark(self.folder, 7.0, f"{transcript.NOTE} цена из прайса")
-        params = mock.Mock(service=mock.Mock(key_needed=False, address="http://localhost:1/v1", kind="чат"))
-        params.model, params.key = "м", ""
+        service = mock.Mock(key_needed=False, address="http://localhost:1/v1", kind="чат")
+        params = minutes.Params(service, "", "м", "")
         with (
             mock.patch.object(minutes, "input_", return_value="вход") as input_,
             mock.patch.object(minutes.providers, "model_answer", return_value=("# Итоги\n", providers.Charge(0.0))),

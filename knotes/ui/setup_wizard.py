@@ -42,6 +42,7 @@ from knotes.ui import form, style
 from knotes.ui.background import run_in_background
 from knotes.ui.recording_bar import loudness_share
 from knotes.ui.toast import Toast
+from knotes import activity
 from knotes.language import tr_key, tr
 
 log = logging.getLogger(__name__)
@@ -133,22 +134,35 @@ class ModelDownload(QObject):
     """A download of models that outlives the window that started it. Windows follow it with follow(); when it ends
     and no window follows it any more, the end is told in a message at the top of the screen."""
 
-    progress = Signal(int, int)  # bytes done, total
+    progress = Signal(object, object)  # bytes done, total
     finished = Signal(object)  # None or the error
 
     def __init__(self, title: str):
         super().__init__(QApplication.instance())  # lives as long as the program
         self.title, self.running = title, False
         self._followers: set[int] = set()
+        self.history: activity.Activity | None = None
+        self.stop = threading.Event()
+        self.progress.connect(self._progress)
+
+    def track(self, owner: QWidget, model_id: str) -> None:
+        self.history = getattr(owner, "history", None)
+        self.model_id = model_id
+        if self.history:
+            self.history.begin(activity.Item(activity.DOWNLOAD, [model_id], self.title, "running"), self.stop)
+
+    def _progress(self, done: int, total: int) -> None:
+        if self.history:
+            self.history.advanced.emit((activity.DOWNLOAD, self.model_id), done, total)
 
     def start(self, folder: pathlib.Path, list_: list[models.Model], mirror: str, *, verify: bool = False) -> None:
         self.running = True
 
         def work() -> None:
             if verify:
-                models.repair_speakers(folder, list_, self.progress.emit, mirror)
+                models.repair_speakers(folder, list_, self.progress.emit, mirror, self.stop)
             else:
-                models.download_all(folder, list_, self.progress.emit, None, mirror)
+                models.download_all(folder, list_, self.progress.emit, self.stop, mirror)
 
         run_in_background(QThreadPool.globalInstance(), work, self._done)
 
@@ -167,11 +181,16 @@ class ModelDownload(QObject):
 
     def _done(self, result: object) -> None:
         self.running = False
+        if self.history:
+            self.history.finish(
+                (activity.DOWNLOAD, self.model_id), result, isinstance(result, models.DownloadCancelled)
+            )
+            self.history = None
         failed = isinstance(result, Exception) and not isinstance(result, models.DownloadCancelled)
         if failed:
             log.warning("models did not download: %s", result)
         self.finished.emit(result)
-        if self._followers:
+        if self._followers or isinstance(result, models.DownloadCancelled):
             return
         if failed:
             _tell(
@@ -608,6 +627,8 @@ class SetupWizard(QDialog):
         self._job = download(needed, tr("the speech recognition model"))
         self._job.follow(self, self._on_progress, self._downloaded)
         if not self._job.running:
+            current = self._local_model()
+            self._job.track(self.parentWidget(), current.model.id if current.model else needed[-1].id)
             self._job.start(settings.models_folder(), needed, self.settings.models_mirror)
 
     def _unfollow(self) -> None:

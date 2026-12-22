@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 class Expense:
     when: datetime.datetime
     meeting: str  # meeting folder name
-    kind: str  # catalog.SPEECH or catalog.MINUTES_KIND
+    kind: str
     model: str
     how_many: float
     project: str = ""  # the meeting's current project, for a deleted one as of the expense
@@ -58,7 +58,11 @@ def _from_line(line: str) -> Expense | None:
     try:
         fields = json.loads(line)
         kind, amount = fields["вид"], float(fields["сколько"])
-        if kind not in (catalog.SPEECH, catalog.MINUTES_KIND) or not math.isfinite(amount) or amount <= 0:
+        if (
+            kind not in (catalog.SPEECH, catalog.MINUTES_KIND, catalog.GUIDES)
+            or not math.isfinite(amount)
+            or amount <= 0
+        ):
             raise ValueError("invalid expense")
         return Expense(
             datetime.datetime.fromisoformat(fields["когда"]),

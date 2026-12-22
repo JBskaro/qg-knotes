@@ -553,6 +553,16 @@ QListWidget#встречи, QListWidget#разделы, QListWidget#проект
 QListWidget#встречи::item {{ border-bottom: 1px solid {frame_box}; }}
 QListWidget#встречи::item:hover {{ background: {hover}; }}
 QListWidget#встречи::item:selected {{ background: {choice}; }}
+QPushButton#очередь {{ background: transparent; padding: 3px 8px; border: none; border-radius: 6px; }}
+QPushButton#очередь:hover {{ background: {hover}; }}
+QPushButton#очередь QProgressBar {{ border: none; background: {frame_box}; }}
+QPushButton#очередь QProgressBar::chunk {{ background: {a}; }}
+QTreeWidget#список_раздела {{ background: {base_name}; border: none; outline: none; }}
+QTreeWidget#список_раздела QHeaderView::section {{
+    background: {layer_}; border: none; border-bottom: 1px solid {frame_box}; padding: 7px; }}
+QTreeWidget#список_раздела::item {{ padding: 8px 6px; border-bottom: 1px solid {frame_box}; }}
+QTreeWidget#список_раздела::item:hover {{ background: {hover}; }}
+QTreeWidget#список_раздела::item:selected {{ background: {choice}; color: {choice_text}; }}
 QListWidget#разделы::item, QListWidget#проекты::item {{ padding: 2px 10px; border-radius: 6px; margin: 1px 0; }}
 QListWidget#разделы::item:hover, QListWidget#проекты::item:hover {{ background: {hover}; }}
 QListWidget#разделы::item:selected {{ background: {choice}; color: {choice_text}; }}
@@ -572,6 +582,7 @@ QToolButton[formatMenu="true"] {{ padding-right: 7px; }}
 QToolButton[formatMenu="true"]::menu-indicator {{ image: none; width: 0; }}
 QToolButton#буквы {{ border: none; border-radius: 4px; padding: 5px 8px; font-size: 13px; }}
 QToolButton#буквы:hover {{ background: {hover}; }}
+QToolButton#время_фразы {{ border: none; padding: 1px 4px; font-size: 12px; min-width: 64px; text-align: left; }}
 QToolButton#буквы:checked {{ background: {choice}; color: {choice_text}; }}
 QLineEdit#название_встречи {{ background: transparent; border: none; border-bottom: 1px solid transparent; }}
 QLineEdit#название_встречи:hover, QLineEdit#название_встречи:focus {{ border-bottom: 1px solid {frame_box}; }}
