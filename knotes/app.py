@@ -11,6 +11,7 @@ import datetime
 import logging
 import os
 import pathlib
+import threading
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -21,6 +22,7 @@ from PySide6.QtGui import QAction, QGuiApplication
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from knotes import (
+    activity,
     calendar_reminder,
     detector,
     catalog,
@@ -51,6 +53,7 @@ from knotes.ui import style
 from knotes.ui.meetings_window import MeetingsWindow
 from knotes.ui.background import run_in_background
 from knotes.ui.toast import Toast
+from knotes.ui.workspace import Workspace
 from knotes.ui.meeting_view import MINUTES, NOTES, TRANSCRIPT, MeetingView
 from knotes.ui.recording_session import Host, RecordingSession
 from knotes.language import tr
@@ -88,6 +91,7 @@ class App(QObject):
         self._reading, self._read_again = False, False
         self._list_cache: tuple[pathlib.Path, list[catalog.Meeting]] | None = None
         self.window = MeetingsWindow()
+        self._use_history()
         self.tray = QSystemTrayIcon(style.tray_icon(False))
         self.session = RecordingSession(
             Host(lambda: self.settings, self.notify, self._shortcuts, self._projects, self._notes_saved), self.jobs.busy
@@ -105,6 +109,8 @@ class App(QObject):
         self.server: instance.Server | None = None  # commands of the copies started later
         self._quitting = self._quit_done = self._asking = False
         self._set_up = False  # the setup was finished: recognition is chosen, the tips do not send to it
+        self.workspace = Workspace(self)
+        self.window.close_side = self.workspace.close_side
         self._connect_signals()
 
     @property
@@ -126,6 +132,9 @@ class App(QObject):
         return bool(self.recording or self.busy_items or self.minutes_list or self._guides)
 
     def _connect_signals(self) -> None:
+        self.window.activity_button.retry.connect(self._retry)
+        self.window.activity_button.open_result.connect(self._open_result)
+        self.window.library.connect(self.open_library)
         self._error_arrived.connect(self._show_error)
         journal.listen(self._error_arrived.emit)
         self._connect_work()
@@ -554,9 +563,17 @@ class App(QObject):
         params = dataclasses.replace(recognition.params(self.settings), cancel=self.jobs.cancel)
         return params, self.settings.delete_audio_after == 0
 
+    def _cached_meetings(self) -> list[catalog.Meeting] | None:
+        if self._list_cache and self._list_cache[0] == self.settings.recordings:
+            return self._list_cache[1]
+        return None
+
     def _projects(self) -> list[str]:
         """Projects of the meetings and the ones created in advance."""
-        return catalog.projects(catalog.list_(self.settings.recordings), self.settings.projects)
+        meetings = self._cached_meetings()
+        if meetings is None:
+            meetings = catalog.list_(self.settings.recordings)
+        return catalog.projects(meetings, self.settings.projects)
 
     def recognize_selected(self, paths: list[pathlib.Path]) -> None:
         """From the meetings window: new ones at once, files are taken in, transcribed ones again after asking."""
@@ -612,6 +629,7 @@ class App(QObject):
         def finished(result: object) -> None:
             self._refresh_window(always=True)
             if isinstance(result, Exception):
+                self.jobs.histories[root].error(file.name, failures.text(result))
                 QMessageBox.warning(self.window, file.name, failures.text(result))
             else:
                 self.notify(file.name, tr("Recordings in archive: {n}. Select which ones to transcribe.", n=result))
@@ -619,6 +637,9 @@ class App(QObject):
         run_in_background(self.list_pool, lambda: media_archive.index(file, root, project), finished)
 
     def _recognition_result(self, folder: pathlib.Path, result: object) -> None:
+        if isinstance(result, (providers.Cancelled, local_engine.Cancelled)):
+            self._refresh_window()
+            return
         if isinstance(result, transcript.JobBusy):
             self.notify(catalog.display_title(folder), str(result))
         elif isinstance(result, (recognition.ModelNotDownloaded, local_engine.SpeakerModelError)):
@@ -676,8 +697,11 @@ class App(QObject):
     # --- windows and settings -----------------------------------------------------------------------------------
 
     def show_window(self) -> None:
-        self._refresh_window(always=True)
-        system.bring_to_front(self.window)
+        if self.window.page is None or self._cached_meetings() is None:
+            self._refresh_window(always=True)
+        if not self.window.isActiveWindow() or self.window.isMinimized() or not self.window.isVisible():
+            system.bring_to_front(self.window)
+        self.window.activity_button.refresh()
         self.check_updates()
 
     def open_meeting(self, folder: pathlib.Path, tab: str = "") -> MeetingView | None:
@@ -685,36 +709,63 @@ class App(QObject):
         on the tab asked for, otherwise on the one the meeting before showed; the meeting open already stays on its
         tab. None: the open one keeps an edit it could not save, it stays."""
         window = self._transcript_windows.get(folder)
+        if self.window.page is not None and not self.window.go_back():
+            return None
         if window is None:
-            window = MeetingView(
-                folder,
-                self.settings.open_in == "блокноте",
-                self._projects(),
-                self._minutes_destination,
-                tab or self._meeting_tab,
-            )
-            window.tab_shown.connect(self._tab_shown)  # after opening: the closest tab it gave way to is not remembered
-            window.recognize.connect(lambda p: self.recognize_selected([p]))
-            window.meeting_changed.connect(lambda: self._refresh_window(always=True))
-            window.notes_saved.connect(self.window.refresh_notes_search)
-            window.compose_minutes.connect(self.compose_minutes)
-            window.compose_guide.connect(self._compose_guide)
-            if folder in self._guides:
-                window.guide_in_progress(True)
-            window.ask_assistant.connect(self.ask_assistant)
-            window.closed.connect(lambda w=window: self._forget_meeting(folder, w))
-            window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            if not self.window.show_meeting(window, catalog.display_title(folder)):
-                window.deleteLater()
+            try:
+                window = self._select_meeting(folder, tab or self._meeting_tab)
+            except (OSError, ValueError) as error:
+                self._show_error(error)
+                return None
+            if window is None:
                 self.show_window()
                 return None
             self._transcript_windows[folder] = window
+            if folder in self._guides:
+                window.guide_in_progress(True)
             if tab:
                 self._meeting_tab = window.tab()
             if folder in self.minutes_list:
                 window.minutes_in_progress(True)
-        self.show_window()
+        self.workspace.remember("meeting:" + folder.name)
+        if not self.window.isActiveWindow() or not self.window.list_in_sight():
+            self.show_window()
         return window
+
+    def _select_meeting(self, folder: pathlib.Path, tab: str) -> MeetingView | None:
+        view = self.window.meeting
+        projects = self._projects()
+        external = self.settings.open_in == "блокноте"
+        heading = catalog.display_title(folder)
+        if isinstance(view, MeetingView) and view.folder.parent == folder.parent:
+            previous = view.folder
+            try:
+                if not view.switch_meeting(folder, projects, tab, external):
+                    self.window.select_meeting(previous)
+                    return None
+            except (OSError, ValueError):
+                if view.folder != previous:
+                    self._forget_meeting(previous, view)
+                    self.window.close_meeting()
+                raise
+            self._forget_meeting(previous, view)
+            self.window.meeting_selected(heading)
+            return view
+        view = MeetingView(folder, external, projects, self._minutes_destination, tab)
+        view.take_note.connect(self.workspace.note_beside)
+        view.tab_shown.connect(self._tab_shown)
+        view.recognize.connect(lambda p: self.recognize_selected([p]))
+        view.meeting_changed.connect(lambda: self._refresh_window(always=True))
+        view.notes_saved.connect(self.window.refresh_notes_search)
+        view.compose_minutes.connect(self.compose_minutes)
+        view.compose_guide.connect(self._compose_guide)
+        view.ask_assistant.connect(self.ask_assistant)
+        view.closed.connect(lambda: self._forget_meeting(view.folder, view))
+        view.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        if self.window.show_meeting(view, heading):
+            return view
+        view.deleteLater()
+        return None
 
     def _tab_shown(self, tab: str) -> None:
         self._meeting_tab = tab
@@ -779,7 +830,7 @@ class App(QObject):
     def _compose_guide(self, folder: pathlib.Path) -> None:
         self._compose_videos([folder])
 
-    def _compose_videos(self, folders: list[pathlib.Path], ticket: str = "") -> None:
+    def _compose_videos(self, folders: list[pathlib.Path], ticket: str = "", resume: dict | None = None) -> None:
         if not folders or self._guides.intersection(folders):
             guide_exchange.cancel(ticket)
             self.notify(tr("Video guide"), tr("A guide is already being prepared for this video."))
@@ -796,12 +847,20 @@ class App(QObject):
         except (OSError, providers.ProviderError) as error:
             style.ask(self.window, title, failures.text(error), warning=True)
             return
-        if len(folders) > 1:
+        if len(folders) > 1 and not resume:
             folders = guide_preview.order(self.window, folders)
             if not folders:
                 guide_exchange.cancel(ticket)
                 return
+        if any(f.parent != self.settings.recordings for f in folders):
+            guide_exchange.cancel(ticket)
+            style.ask(self.window, title, tr("Source meeting not found."), warning=True)
+            return
         self._guides.update(folders)
+        item = activity.Item(activity.GUIDE, [p.name for p in folders], catalog.display_title(folders[0]), "running")
+        item.options = dict(resume or {})
+        item.options["assistant"] = bool(ticket)
+        self.history.begin(item)
         for folder in folders:
             if window := self._transcript_windows.get(folder):
                 window.guide_in_progress(True)
@@ -809,6 +868,12 @@ class App(QObject):
 
     def _prepare_guide(self, folders: list[pathlib.Path], params: minutes.Params | None, ticket: str) -> None:
         progress = guide_preview.Preparation(self.window, folders)
+        history = self.jobs.histories[folders[0].parent]
+        key = activity.GUIDE, folders[0].name
+        history.stops[key] = progress.stopped
+        progress.progress.connect(lambda n: history.advanced.emit(key, n, len(folders)))
+        if item := history.active(key):
+            progress.resume = item.options
 
         def finish(result: object) -> None:
             cancelled = progress.stopped.is_set()
@@ -827,6 +892,15 @@ class App(QObject):
     ) -> None:
         server = (urllib.parse.urlsplit(params.service.address).hostname or "?") if params else ""
         dialog = guide_preview.Preview(self.window, result, server, params.model if params else "", bool(expected))
+        history = self.jobs.histories[folders[0].parent]
+        key = activity.GUIDE, folders[0].name
+        history.progress.pop(key, None)
+        history.stops.pop(key, None)
+        dialog.trusted_names = privacy.people(None, self.settings.my_name, ())
+        item = history.active(key)
+        if item:
+            dialog.restore_options(item.options)
+            dialog.checkpoint.connect(lambda options: history.checkpoint(item, options))
         accepted = dialog.exec()
         dialog.deleteLater()
         if not accepted:
@@ -835,6 +909,8 @@ class App(QObject):
             return
         chosen = dialog.selected()
         digest = dialog.kind.currentIndex() == 1
+        if item and isinstance(chosen, list) and chosen:
+            history.checkpoint(item, dialog.options())
         if ticket:
 
             def shared(answer: object) -> None:
@@ -849,7 +925,15 @@ class App(QObject):
             )
             return
         review = dialog.review.isChecked()
-        params = dataclasses.replace(params, model=dialog.model.text().strip())
+        stop = threading.Event()
+        history.stops[key] = stop
+        history.changed.emit()
+        params = dataclasses.replace(
+            params,
+            model=dialog.model.text().strip(),
+            cancel=stop,
+            guide_progress=lambda n, total: history.advanced.emit(key, n, total),
+        )
         run_in_background(
             self.jobs.minutes_pool,
             lambda: video_guide.compose(params, chosen, digest, review, expected),
@@ -858,12 +942,20 @@ class App(QObject):
 
     def _guide_result(self, folders: list[pathlib.Path], result: object) -> None:
         self._guides.difference_update(folders)
+        history = self.jobs.histories[folders[0].parent]
+        key = activity.GUIDE, folders[0].name
+        item = history.active(key)
+        shared = item and item.options.get("assistant") and item.options.get("frames")
+        cancelled = isinstance(result, providers.Cancelled) or (result is None and not shared)
+        history.finish(key, result, bool(cancelled))
         for part in folders:
             if window := self._transcript_windows.get(part):
                 window.guide_in_progress(False)
         folder = folders[0]
-        if isinstance(result, Exception):
+        if isinstance(result, Exception) and not cancelled:
             style.ask(self.window, tr("Video guide"), failures.text(result), warning=True)
+        elif cancelled:
+            return
         elif result is not None:
             self.notify(
                 tr("Video guide ready"), tr("{meeting}. Click to open.", meeting=catalog.display_title(folder)), result
@@ -891,8 +983,12 @@ class App(QObject):
     def _minutes_result(self, folder: pathlib.Path, result: object) -> None:
         window = self._transcript_windows.get(folder)
         error = failures.text(result) if isinstance(result, Exception) else ""
+        if isinstance(result, providers.Cancelled):
+            error = tr("Cancelled")
         if window:
             window.minutes_in_progress(False, error)
+        elif isinstance(result, providers.Cancelled):
+            return
         elif error:
             self.notify(tr("Couldn't write the minutes"), f"{catalog.display_title(folder)}. {error}")
         else:
@@ -903,23 +999,93 @@ class App(QObject):
             )
         self._refresh_window()
 
-    def open_notebook(self) -> None:
-        from knotes.ui.notebook_page import NotebookPage  # noqa: PLC0415 - loaded when first opened
+    def _use_history(self) -> None:
+        root = self.settings.recordings
+        if root not in self.jobs.histories:
+            history = activity.Activity(root)
+            self.jobs.histories[root] = history
+        self.history = self.window.history = self.jobs.histories[root]
+        self.window.activity_button.bind(self.history)
 
+    def _retry(self, row: activity.Item) -> None:
+        if row.kind == activity.DOWNLOAD:
+            self.open_settings_section("распознавание")
+            if hasattr(self.window.page, "recognition"):
+                local = self.window.page.recognition.local_model
+                if row.names[0] == "@speakers":
+                    local.enable_diarization(True, verify=True)
+                else:
+                    local.pick_model(True, row.names[0])
+            return
+        folders = row.folders(self.settings.recordings)
+        if not folders:
+            style.ask(self.window, tr("Processing"), tr("Source meeting not found."), warning=True)
+        elif row.kind == activity.GUIDE:
+            if row.options.get("assistant"):
+                style.ask(self.window, tr("Video guide"), tr("Start a new preview from the assistant to share frames."))
+                return
+            self._compose_videos(folders, resume=row.options)
+        elif style.confirm(
+            self.window, tr("Retry"), tr("Retry with current settings? Your provider may charge again."), tr("Retry")
+        ):
+            if row.kind == activity.SPEECH:
+                self.recognize_selected(folders)
+            elif row.kind == activity.MINUTES:
+                self.compose_minutes(folders[0])
+
+    def _open_result(self, row: activity.Item) -> None:
+        if row.kind == activity.DOWNLOAD:
+            self.open_settings_section("распознавание")
+            return
+        folders = row.folders(self.settings.recordings)
+        if not folders:
+            style.ask(self.window, tr("Processing"), tr("Source meeting not found."), warning=True)
+        elif row.kind == activity.GUIDE:
+            target = folders[0] / (video_guide.COMBINED if len(folders) > 1 else video_guide.FILE)
+            if target.is_file() and not target.is_symlink():
+                system.open_view(target)
+            else:
+                self.open_library()
+        else:
+            self.open_meeting(folders[0], MINUTES if row.kind == activity.MINUTES else TRANSCRIPT)
+
+    def open_library(self) -> None:
+        from knotes.ui.guide_library import Library
+
+        page = self.window.kept.get("инструкции")
+        if page is None:
+            page = Library(self.settings.recordings)
+            page.open_meeting.connect(self.open_meeting)
+        if self.window.show_page(page, tr("Guides"), "инструкции", keep=True):
+            page.reload()
+        self.show_window()
+
+    def open_notebook(self) -> None:
+        from knotes.ui.notebook_page import NotebookPage
+
+        if self.workspace.editor and not self.workspace.close_side():
+            return
         if not isinstance(self.window.page, NotebookPage):
-            page = NotebookPage(self.settings.recordings, self._projects(), self.settings.project_looks)
-            self.window.show_page(page, tr("Notebook"), "блокнот")
+            page = self.window.kept.get("блокнот")
+            if page is None:
+                page = NotebookPage(self.settings.recordings, self._projects(), self.settings.project_looks)
+                page.beside.connect(self.workspace.note_beside)
+                page.selected_note.connect(self.workspace.remember)
+            else:
+                page.resume(self._projects(), self.settings.project_looks)
+            self.window.show_page(page, tr("Notebook"), "блокнот", keep=True)
         self.show_window()
 
     def open_help(self) -> None:
-        """Help as its own section in the meetings window; a link in an answer opens its settings section."""
-        from knotes.ui import help_page  # noqa: PLC0415 - loaded when first opened
+        from knotes.ui import help_page
 
-        page = help_page.HelpPage()
-        page.tips_again.connect(self._tips_again)
-        page.check_sound.connect(self.show_wizard)
-        page.open_settings.connect(self.open_settings_section)
-        self.window.show_page(page, tr("Help"), "справка")
+        page = self.window.kept.get("справка")
+        if page is None:
+            page = help_page.HelpPage()
+            page.tips_again.connect(self._tips_again)
+            page.check_sound.connect(self.show_wizard)
+            page.open_settings.connect(self.open_settings_section)
+        self.window.show_page(page, tr("Help"), "справка", keep=True)
         self.show_window()
 
     def _clear_audio(self) -> None:
@@ -954,14 +1120,18 @@ class App(QObject):
             self._list_cache = recordings, result.meetings
             self.window.set_projects(self.settings.projects, self.settings.project_looks)
             self.window.recordings_folder = recordings
-            self.window.show_meetings(result.meetings, self.busy_items, self.jobs.progress, result.price)
+            self.window.show_meetings(
+                result.meetings, self.busy_items, self.jobs.progress, result.price, result.overviews
+            )
             if result.open_tasks is not None:
                 self.window.set_tasks(result.open_tasks)
+            self.workspace.restore(result.meetings)
         if self._read_again:
             self._read_again = False
             self._refresh_window(always=True)
 
     def _save_layout(self, window_layout: dict) -> None:
+        window_layout = dict(window_layout, workspace=self.workspace.state)
         self.settings = dataclasses.replace(self.settings, window_layout=window_layout)
         settings.save(self.settings)
 
@@ -1011,17 +1181,29 @@ class App(QObject):
         """The task board and project notes in the meetings window instead of the list."""
         from knotes.ui.tasks_window import TasksWindow  # noqa: PLC0415 - loaded when first opened
 
-        page = TasksWindow(
-            self.settings.recordings,
-            (self.settings.projects, self.settings.project_looks),
-            project,
-            meetings=self._list_cache[1]
-            if self._list_cache and self._list_cache[0] == self.settings.recordings
-            else None,
-            pool=self.list_pool,
-        )
-        page.open_place.connect(self.open_place)
-        self.window.show_page(page, tr("Tasks"), "задачи")
+        if isinstance(self.window.page, TasksWindow):
+            if project is not None:
+                self.window.page.resume(project, self._cached_meetings())
+            return
+        page = self.window.kept.get("задачи")
+        if page is None:
+            state = self.workspace.board
+            saved = state.get("project")
+            if project is None and saved in ("", *self._projects()):
+                project = saved
+            page = TasksWindow(
+                self.settings.recordings,
+                (self.settings.projects, self.settings.project_looks),
+                project,
+                meetings=self._cached_meetings(),
+                pool=self.list_pool,
+            )
+            page.restore_state(state)
+            page.open_place.connect(self.open_place)
+            page.selected_task.connect(self.workspace.remember)
+        else:
+            page.resume(project, self._cached_meetings())
+        self.window.show_page(page, tr("Tasks"), "задачи", keep=True)
         self.show_window()
 
     def open_place(self, folder: pathlib.Path, second: float) -> None:
@@ -1036,11 +1218,14 @@ class App(QObject):
 
     def apply_settings(self, new_items: settings.Settings) -> None:
         previous = self.settings
+        if new_items.recordings_folder != previous.recordings_folder and not self.workspace.close_side():
+            return
         self.settings = new_items
         try:
             settings.save(new_items)
         except OSError as error:  # the app goes on with them; they are written again with the next change
             log.warning("settings not saved: %s", error)
+            self.history.error(tr("Settings not saved"), failures.text(error))
             self.notify(tr("Settings not saved"), failures.text(error))
         self.detector.apps = new_items.meeting_apps
         self._enable_other_hotkeys(new_items, previous)
@@ -1049,7 +1234,9 @@ class App(QObject):
         self._apply_theme()
         self.session.hide_from_capture(new_items.hide_bar)
         if new_items.recordings_folder != previous.recordings_folder:
-            self._refresh_window()
+            self.workspace.reset()
+            self._use_history()
+            self._refresh_window(always=True)
 
     def _enable_other_hotkeys(self, config: settings.Settings, previous: settings.Settings | None = None) -> None:
         """Register mark and notepad shortcuts on startup or when their values change."""
@@ -1117,6 +1304,7 @@ class App(QObject):
         if self._last_error and self._last_error[0] == text and now - self._last_error[1] < 60:
             return
         self._last_error = (text, now)
+        self.history.error(tr("Something went wrong"), text)
         self.notify(tr("Something went wrong"), text, journal.path())
 
     def restart(self) -> None:
@@ -1199,6 +1387,9 @@ class App(QObject):
         self.notes_hotkey.enable("")
         self.tray.hide()
         self.jobs.cancel.set()  # the local speech recognition engine stops instead of holding up the exit
+        for history in self.jobs.histories.values():
+            for stop in history.stops.values():
+                stop.set()
         if self.lock is not None:
             self.lock.unlock()
         QApplication.exit(0)  # not quit(): it asks the windows again, and one refusing would leave the app half closed
@@ -1251,6 +1442,8 @@ def run(application: QApplication, lock: QLockFile, arguments: list[str]) -> int
             tr("The app couldn't start. {reason}\n\nApp log: {file}", reason=failures.text(error), file=journal.path()),
         )
         return 1
+    if code == instance.SHOW and not program.on_autostart and not program.window.isVisible():
+        program.show_window()
     if code == instance.SETTINGS:
         QTimer.singleShot(0, program.open_settings)
     if code == instance.TOGGLE:  # the program was not running: start it and begin recording at once

@@ -11,8 +11,8 @@ import unittest
 from unittest import mock
 
 import shiboken6
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QResizeEvent, QTextCursor
+from PySide6.QtCore import QPoint, QPointF, Qt, Signal
+from PySide6.QtGui import QResizeEvent, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QLabel, QMenu, QMessageBox, QPushButton, QWidget
 
@@ -429,6 +429,64 @@ class TestMeetingsList(unittest.TestCase):
             page._delete(updated)
         self.assertTrue(page.save())
         self.assertEqual(notebook.list_(self.recordings), [])
+
+    def test_notebook_zoom_changes_layout_only(self):
+        page = NotebookPage(self.recordings, [])
+        self.addCleanup(page.close)
+        page.resize(1100, 620)
+        page.show()
+        page.body.load_text("# План\nТекст")
+        page._open(notebook.Note(text="# План\nТекст", rich_text=page.body.document().toHtml()))
+        app.processEvents()
+        body = page.body
+        document = body.document()
+        html = document.toHtml()
+        cursor = body.textCursor()
+        cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        body.setTextCursor(cursor)
+
+        def wheel(delta, modifiers=Qt.KeyboardModifier.ControlModifier):
+            event = QWheelEvent(
+                QPointF(20, 20),
+                QPointF(),
+                QPoint(),
+                QPoint(0, delta),
+                Qt.MouseButton.NoButton,
+                modifiers,
+                Qt.ScrollPhase.NoScrollPhase,
+                False,
+            )
+            app.sendEvent(page.stack.currentWidget().viewport(), event)
+            app.processEvents()
+
+        def heights():
+            return [document.findBlockByNumber(i).layout().lineAt(0).height() for i in (0, 1)]
+
+        original = heights()
+        wheel(120, Qt.KeyboardModifier.NoModifier)
+        wheel(60)
+        self.assertEqual(heights(), original)
+        wheel(420)
+        self.assertTrue(all(a > b for a, b in zip(heights(), original, strict=True)))
+        self.assertEqual(body.textCursor().selectedText(), "План")
+        self.assertFalse(document.isModified())
+        self.assertFalse(document.isUndoAvailable())
+        self.assertFalse(page._timer.isActive())
+        self.assertEqual(document.toHtml(), html)
+        page._view(1)
+        app.processEvents()
+        height = page.preview.document().size().height()
+        wheel(-480)
+        self.assertLess(page.preview.document().size().height(), height)
+        page._view(0)
+        self.assertEqual(heights(), original)
+        body.insertPlainText("Итоги")
+        wheel(360)
+        self.assertTrue(document.isModified())
+        body.undo()
+        self.assertEqual(body.toPlainText(), "План\nТекст")
+        page.zoom.reset()
+        self.assertEqual(heights(), original)
 
     def test_notebook_restores_project_note_and_cursor_after_close(self):
         note = notebook.save(

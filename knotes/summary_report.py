@@ -98,7 +98,7 @@ class Report:
     meetings: Figure
     hours: Figure
     headings: tuple[str, str]  # of the cost chart and of the hours chart
-    costs: Bars  # each bar of two parts: speech and minutes
+    costs: Bars
     cost_tips: list[str]
     hours_bars: Bars
     current: int | None  # the step that is now, drawn darker
@@ -179,6 +179,8 @@ def project_lines(projects: list[summary.Project], currency: str = "USD") -> lis
         without = p.name == catalog.NO_PROJECT
         name = tr(p.name) if without else p.name
         split = catalog.breakdown(p.result.cost, p.result.minutes_list, currency)
+        if p.result.guides:
+            split = ", ".join(f"{tr(kind)} {money(value, currency)}" for kind, value in summary.by_kinds(p.result))
         tooltip = tr(
             "{project} · meetings: {n} · {clock} · {amount}",
             project=name,

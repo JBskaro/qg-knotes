@@ -6,7 +6,7 @@ import pathlib
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget, QTableWidgetItem
 
-from knotes import summary
+from knotes import catalog, summary
 from knotes.language import tr, tr_key
 from knotes.summary_report import clock, or_dash
 from knotes.ui import style
@@ -36,6 +36,7 @@ class MeetingsTable(QTableWidget):
         tr_key("Протокол"),
         tr_key("Всего"),
         tr_key("Модели"),
+        catalog.GUIDES,
     )
 
     def __init__(self):
@@ -49,7 +50,7 @@ class MeetingsTable(QTableWidget):
         self.setMinimumHeight(180)
         header = self.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setStretchLastSection(True)  # free space on the right, not as a gap between title and date
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.cellDoubleClicked.connect(self._open_item)
 
@@ -65,9 +66,10 @@ class MeetingsTable(QTableWidget):
         by, order = (header.sortIndicatorSection(), header.sortIndicatorOrder()) if self.rowCount() else (1, None)
         self.setSortingEnabled(False)
         self.setRowCount(len(lines))
+        self.setColumnHidden(7, not any(line.result.guides for line in lines))
         for row, line in enumerate(lines):
             result = line.result
-            speech, minutes = (how_many for _, how_many in summary.by_kinds(result))
+            speech, minutes = result.speech, result.minutes_list
             title = QTableWidgetItem(line.title if line.folder else tr("{title} (deleted)", title=line.title))
             title.setData(Qt.ItemDataRole.UserRole, line.folder)
             cells = [
@@ -78,6 +80,7 @@ class MeetingsTable(QTableWidget):
                 Number(or_dash(minutes, currency), minutes),
                 Number(or_dash(result.cost, currency), result.cost),
                 QTableWidgetItem(", ".join(name for _, name, _, _ in summary.models(result) if name)),
+                Number(or_dash(result.guides, currency), result.guides),
             ]
             tooltip = style.plain_tooltip("\n".join(summary.arrangement(result, currency)))
             for column, cell in enumerate(cells):

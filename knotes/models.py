@@ -961,9 +961,13 @@ def _in_turn(folder: pathlib.Path, list_: list[Model], template: _Download) -> N
 
 
 def repair_speakers(
-    folder: pathlib.Path, list_: list[Model], progress: Callable[[int, int], None], mirror: str
+    folder: pathlib.Path,
+    list_: list[Model],
+    progress: Callable[[int, int], None],
+    mirror: str,
+    cancel: threading.Event | None = None,
 ) -> None:
-    _in_turn(folder, list_, _Download(folder, mirror_address(mirror), progress=progress, verify=True))
+    _in_turn(folder, list_, _Download(folder, mirror_address(mirror), cancel=cancel, progress=progress, verify=True))
 
 
 def download_all(

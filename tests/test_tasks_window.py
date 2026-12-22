@@ -188,6 +188,7 @@ class TestTasksWindow(BoardCase):
         self.assertTrue(self.window.adding[tasks.TODO].isHidden())  # nothing is added to the archive
 
     def test_panel_edits_and_saves_itself(self):
+        self.assertIsNone(self.window.panel.layout())
         col = self.window.columns[tasks.TODO]
         col.itemClicked.emit(col.item(1))  # "Проверить коэффициент."
         app.processEvents()

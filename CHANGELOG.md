@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+## 0.25.0 - 2026-12-22
+
+- Switch meetings faster by reusing the meeting view and caching recent minutes and transcripts.
+- Zoom the notebook with Ctrl and the mouse wheel. Ctrl+0 resets the zoom without editing the note.
+- Open recent documents with Ctrl+P, view meetings and notes side by side, and restore reading positions.
+- Preview transcript excerpts and guide frames on hover. Open processing history with Ctrl+J.
+- Track transcription, minutes, guide creation and model downloads in Processing. Review errors and resume interrupted work.
+- Separate new video guide costs in the summary and MCP, preserving the original currencies.
+- Find illustrated guides by project or meeting and edit frames before sending.
+- Detect sensitive text with local Windows OCR and cover selected areas manually.
+- Show arrows on highlighted controls in HTML, print, Word and Markdown exports.
+
 ## 0.24.0 - 2026-12-16
 
 - Create an illustrated guide or summary from up to 50 videos, with frame approval and a separate prompt.

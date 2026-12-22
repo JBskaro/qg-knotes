@@ -148,6 +148,7 @@ class LocalModelRows(QObject):
         self._diarization_job = job = download(need, tr("the models for telling speakers apart"))
         job.follow(self, self._show_diarization_progress, self._diarization_finished)
         if not job.running:
+            job.track(self._page.window(), "@speakers")
             job.start(folder, need, self._editor.settings.models_mirror, verify=verify)
 
     def _show_diarization_progress(self, downloaded_count: int, total: int) -> None:
@@ -163,6 +164,9 @@ class LocalModelRows(QObject):
 
     def _diarization_finished(self, result: object) -> None:
         self.repair.setEnabled(True)
+        if isinstance(result, models.DownloadCancelled):
+            self.diarization_status.setText(tr("Cancelled"))
+            return
         if result is None:
             self.diarization_status.setVisible(self._checking_speakers)
             self.diarization_status.setText(tr("Speaker model files are ready. Retry the meeting."))
@@ -177,7 +181,7 @@ class LocalModelRows(QObject):
             )
         )
 
-    def pick_model(self, download: bool = False) -> None:
+    def pick_model(self, download: bool = False, model_id: str = "") -> None:
         """The model window: search on Hugging Face, languages, mirror, own link; download: start the chosen one."""
         self.refresh()  # a download may have completed before the file notification reaches the settings
         config = self._editor.settings
@@ -189,7 +193,8 @@ class LocalModelRows(QObject):
             self._models_window.chosen.connect(self._choose_model)
             self._models_window.edited.connect(self.refresh)
             self._models_window.mirror_changed.connect(self._change_mirror)
-        self._models_window.open_view(self._speech.chosen_model, config.speaker_diarization, download)
+        self._models_window.history = getattr(self._page.window(), "history", None)
+        self._models_window.open_view(model_id or self._speech.chosen_model, config.speaker_diarization, download)
 
     @Slot(str)
     def _choose_model(self, model: str) -> None:

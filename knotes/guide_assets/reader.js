@@ -155,6 +155,7 @@ function markArea(figure) {
       box.style.top=(Math.min(py,e.clientY)-rect.top)*100/rect.height+'%';
       box.style.width=Math.abs(px-e.clientX)*100/rect.width+'%';
       box.style.height=Math.abs(py-e.clientY)*100/rect.height+'%';
+      pointTo(box);
     }
     figure.onpointermove=move;
     figure.onpointercancel=cancelDrawing;
@@ -180,8 +181,27 @@ const saveCopy=action(bar,t('Сохранить копию','Save copy'),save);
 action(bar,'Word',()=>exportGuide(true));
 action(bar,'PDF',()=>window.print());
 action(bar,'Markdown',()=>exportGuide(false));
+function previewFrame(anchor,figure) {
+  function show() {
+    hide();
+    const card=figure.cloneNode(true);
+    card.className='frame-preview';
+    card.dataset.ui='1';
+    document.body.append(card);
+    const box=anchor.getBoundingClientRect();
+    card.style.left=Math.max(8,Math.min(box.right+8,innerWidth-card.offsetWidth-8))+'px';
+    card.style.top=Math.max(8,Math.min(box.top,innerHeight-card.offsetHeight-8))+'px';
+  }
+  function hide() { one('.frame-preview')?.remove(); }
+  for(const event of ['mouseenter','focus']) anchor.addEventListener(event,show);
+  for(const event of ['mouseleave','blur','click']) anchor.addEventListener(event,hide);
+}
 for (const step of all('section>div')) {
   const figure=one('figure',step);
+  if(one('i',figure)) pointTo(one('i',figure));
+  const entry=one('nav a[href="#'+step.id+'"]');
+  if(entry) previewFrame(entry,figure);
+  previewFrame(one('time',step),figure);
   figure.onclick=()=>{if(!figure.classList.contains('drawing')) zoom(figure);};
   const tools=add(step,'footer');
   tools.dataset.ui='1';

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from knotes import models, failures
+from knotes import activity
 from knotes.ui import style
 from knotes.ui.background import run_in_background
 from knotes.language import tr_key, tr
@@ -80,12 +81,13 @@ class ModelsWindow(QDialog):
     mirror_changed = Signal(str)
     _site_arrived = Signal(int, object)  # request generation and the list or an error
     _size_arrived = Signal(str, object)
-    _progress = Signal(str, int, int)  # model, downloaded, total, from the download thread
+    _progress = Signal(str, object, object)  # model, downloaded, total, from the download thread
     _result = Signal(str, object)  # model and None (done), CANCELLED or an error
     _own_arrived = Signal(object)
 
     def __init__(self, folder: pathlib.Path, mirror: str, language: str, parent_: QWidget | None = None):
         super().__init__(parent_)
+        self.history: activity.Activity | None = getattr(parent_, "history", None)
         self.setWindowTitle(tr("Choose a model - {name}", name=style.NAME))
         self.resize(660, 640)
         self._folder, self._mirror, self._language = folder, mirror, language if language in ("ru", "en") else ""
@@ -381,6 +383,8 @@ class ModelsWindow(QDialog):
         if model.id in self._cancels:
             return
         cancel = self._cancels[model.id] = threading.Event()
+        if self.history:
+            self.history.begin(activity.Item(activity.DOWNLOAD, [model.id], model.id, "running"), cancel)
         folder, mirror, diarization, full_one = (
             self._folder,
             self._mirror,
@@ -411,6 +415,8 @@ class ModelsWindow(QDialog):
         self._fill_downloadable()
 
     def _show_progress(self, id_: str, downloaded_count: int, total: int) -> None:
+        if self.history:
+            self.history.advanced.emit((activity.DOWNLOAD, id_), downloaded_count, total)
         self._downloaded_bytes[id_] = (downloaded_count, total)
         if id_ not in self._progress_bars:
             return
@@ -428,6 +434,8 @@ class ModelsWindow(QDialog):
         progress.show()
 
     def _download_finished(self, id_: str, result: object) -> None:
+        if self.history:
+            self.history.finish((activity.DOWNLOAD, id_), result, result == CANCELLED)
         self._cancels.pop(id_, None)
         self._downloaded_bytes.pop(id_, None)
         if isinstance(result, Exception):

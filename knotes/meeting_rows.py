@@ -80,11 +80,16 @@ def items(
     busy_items: dict[pathlib.Path, meeting_list.Busy],
     progress: dict[pathlib.Path, Progress],
     price_per_second: float | None,
+    overviews: dict[pathlib.Path, tuple[str, bool]] | None = None,
 ) -> list[MeetingItem]:
     """Rows of the meetings; for busy ones, what the program is doing with them now ("Recording", "Transcribing")."""
     rows = []
     for v in meetings:
-        result, has_minutes = meeting_list.minutes_overview(v.folder) if v.status == catalog.READY else ("", False)
+        result, has_minutes = "", False
+        if v.status == catalog.READY:
+            result, has_minutes = (
+                overviews[v.folder] if overviews is not None else meeting_list.minutes_overview(v.folder)
+            )
         rows.append(
             MeetingItem(
                 v,

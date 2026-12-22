@@ -40,6 +40,7 @@ SHOWN = 50  # cards a "done" column shows at first and adds with each "Show more
 class TasksWindow(QWidget):
     """Read cards off the GUI thread and render only the visible batch in each column."""
 
+    selected_task = Signal(str)
     open_place = Signal(pathlib.Path, float)
     search_hint_changed = Signal(str)  # the board's own project button changed what it searches
 
@@ -54,6 +55,9 @@ class TasksWindow(QWidget):
     ):
         super().__init__()
         self._pool, self._read_number = pool, 0
+        self._restore = {}
+        self._target = ""
+        self._loaded = False
         self.recordings, self.project = recordings, project
         self._projects_list, self._project_looks = list(projects_[0]), projects_[1]
         self._cards: list[tasks.Task] = []
@@ -217,6 +221,7 @@ class TasksWindow(QWidget):
         self.panel.close_view()
         if not self.panel.isHidden():  # the card was not saved: the panel stays until closed again
             return
+        self._loaded = False
         self.project, self._meetings, self._shown = project, meetings, {}
         name = language.tr("All projects") if project is None else project or language.tr("No project")
         self._project_button.setText(style.menu_text(name))
@@ -248,12 +253,17 @@ class TasksWindow(QWidget):
                 self._display_cards()
                 style.ask(self, language.tr("Tasks"), failures.text(result), warning=True)
                 return
+            unchanged = self._loaded and result[1:] == (self._cards, self._labels, self._marks)
+            self._loaded = True
             self._meetings, self._cards, self._labels, self._marks = result
             self._projects_list = catalog.projects(self._meetings, self._projects_list)
-            self._project_button.setMenu(
-                style.projects_menu(self, self._projects_list, self._project_looks, project, self._pick_project)
-            )
-            self._display_cards()
+            self._project_menu(project)
+            if not unchanged:
+                self._display_cards()
+            if self._restore:
+                self._restore_view()
+            if self._target:
+                self.locate(self._target)
 
         if background and self._pool is not None:
             self._loading.show()
@@ -265,6 +275,65 @@ class TasksWindow(QWidget):
             except OSError as error:
                 result = error
             received(result)
+
+    def _project_menu(self, project: str | None) -> None:
+        previous = self._project_button.menu()
+        self._project_button.setMenu(
+            style.projects_menu(self, self._projects_list, self._project_looks, project, self._pick_project)
+        )
+        if previous:
+            previous.deleteLater()
+
+    def restore_state(self, state: dict) -> None:
+        self._restore = state
+        if self._loaded:
+            self._restore_view()
+
+    def view_state(self) -> dict:
+        return dict(
+            project=self.project,
+            archive=self.archive.isChecked(),
+            card=self.panel.key(),
+            filters={key: button.value for key, button in self.filters.items()},
+            scroll={key: col.verticalScrollBar().value() for key, col in self.columns.items()},
+        )
+
+    def _restore_view(self) -> None:
+        state, self._restore = self._restore, {}
+        filters, scroll = state.get("filters"), state.get("scroll")
+        if isinstance(filters, dict):
+            for key, button in self.filters.items():
+                if isinstance(filters.get(key), str):
+                    button.value = filters[key]
+            self._refresh_filters()
+        self.archive.setChecked(state.get("archive") is True)
+        self._lay_out()
+        if isinstance(scroll, dict):
+            for key, col in self.columns.items():
+                if type(value := scroll.get(key)) is int and 0 <= value < 2**31:
+                    col.verticalScrollBar().setValue(value)
+        card = next((c for c in self._cards if c.key == state.get("card")), None)
+        if card and not self._target:
+            self.open_task(card)
+
+    def resume(self, project: str | None, meetings: list[catalog.Meeting] | None) -> None:
+        if project is not None and project != self.project:
+            self._pick_project(project, meetings=meetings)
+        else:
+            self._meetings = meetings
+            self.display(reread=False, background=True)
+
+    def locate(self, key: str) -> None:
+        self._target = key
+        if self.project is not None:
+            self._pick_project(None, meetings=self._meetings)
+            return
+        if not self.isEnabled():
+            return
+        self._target = ""
+        task = next((t for t in self._cards if t.key == key), None)
+        if task:
+            self.open_task(task)
 
     def _display_cards(self) -> None:
         opened = self.panel.task
@@ -288,8 +357,9 @@ class TasksWindow(QWidget):
 
     def search(self, query: str) -> None:
         """The query from the top bar; the cards are laid out again once typing pauses."""
-        self._query = query
-        self._search_delay.start()
+        if self._query != query:
+            self._query = query
+            self._search_delay.start()
 
     def _filter(self) -> tasks.Filter:
         return board_filters.chosen(self.filters, self._query, self.archive.isChecked())
@@ -381,6 +451,7 @@ class TasksWindow(QWidget):
 
     def open_task(self, task: tasks.Task) -> None:
         if self.panel.show_card(task, tasks.assignees(self._cards), self._labels):
+            self.selected_task.emit("task:" + task.key)
             self._mark_open()
 
     def new_task(self) -> None:
@@ -535,6 +606,14 @@ class TasksWindow(QWidget):
         else:
             super().keyPressEvent(event)
 
+    def can_close(self) -> bool:
+        self.panel.save()
+        return not self.panel.save_failed()
+
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._search_delay.isActive():
+            self._search_delay.stop()
+            self._lay_out()
+        self._read_number += 1
         self.panel.save()
         super().closeEvent(event)

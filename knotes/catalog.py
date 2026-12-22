@@ -26,7 +26,8 @@ PARTICIPANTS = language.forms("участник", "участника", "уча�
 SPEECH, MINUTES_KIND = (
     language.tr_key("Речь"),
     language.tr_key("Протоколы"),
-)  # what a meeting's money goes to: speech recognition and minutes
+)
+GUIDES = language.tr_key("Видеоинструкции")
 NO_PROJECT = language.tr_key("Без проекта")  # name for meetings without a project in filters and breakdowns
 MEETING = language.tr_key("Встреча {date}")  # default title: Russian in data and for the model, shown via language.tr()
 FOLDER_NAME = "%Y-%m-%d_%H-%M"  # a meeting folder is named by its start time: "2026-10-22_10-18"

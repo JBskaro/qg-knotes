@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from knotes.ui.meeting_row import RecognitionErrorDialog
 
 from knotes import app, catalog, failures, meeting_list, minutes, settings, transcript, updates
+from knotes import notes as meeting_notes
 from knotes.meeting_list import Busy
 from knotes.ui.meeting_view import MINUTES, NOTES, TRANSCRIPT
 
@@ -262,6 +263,7 @@ class TestMeetingTab(unittest.TestCase):
         patch = mock.patch.object(self.program, "show_window")  # the window stays off the screen
         patch.start()
         self.addCleanup(patch.stop)
+        self.addCleanup(self.program.list_pool.waitForDone)
         self.addCleanup(self.program.window.close_meeting)
 
     def _meeting(self, name: str, transcribed: bool = True) -> pathlib.Path:
@@ -356,6 +358,84 @@ class TestMeetingTab(unittest.TestCase):
         self.assertFalse(view.minutes._button.isEnabled())  # "Transcribe the meeting first"
         self.assertEqual(self.program.open_meeting(third).tab(), TRANSCRIPT)
 
+    def test_switch_reuses_view_without_sharing_drafts_or_file_actions(self):
+        first, second = (self._meeting(f"2026-10-27_1{n}-00") for n in range(2))
+        (first / minutes.FILE).write_text("# First", "utf8")
+        (second / minutes.FILE).write_text("# Second", "utf8")
+        view = self.program.open_meeting(first)
+        view.minutes._toggle_edit()
+        view.minutes.edit_item.setPlainText("# Edited")
+        view.notepad.editor.insertPlainText("Private draft")
+        view.search.setText("first")
+        view.minutes.preview.hover("#1")
+        with mock.patch.object(view, "setStyleSheet") as restyle:
+            self.assertIs(self.program.open_meeting(second), view)
+            restyle.assert_not_called()
+        self.assertEqual(self.program._transcript_windows, {second: view})
+        self.assertEqual((first / minutes.FILE).read_text("utf8").strip(), "# Edited")
+        self.assertIn("Private draft", (first / meeting_notes.FILE).read_text("utf8"))
+        self.assertFalse((second / meeting_notes.FILE).exists())
+        self.assertEqual(view.minutes._rendered[0], "# Second")
+        self.assertEqual(view.notepad.editor.toPlainText(), "")
+        self.assertEqual(view.minutes.edit_item.toPlainText(), "")
+        self.assertFalse(view.minutes.edit_item.document().isUndoAvailable())
+        self.assertEqual(view.minutes.preview.folder, second)
+        self.assertIsNone(view.minutes.preview.second)
+        self.assertEqual(view.search.text(), "")
+        self.assertEqual([pathlib.Path(d) for d in view.minutes._watcher.directories()], [second])
+        with mock.patch.object(app.system, "open_text") as opened:
+            view.file_action.trigger()
+            opened.assert_called_once_with(second / transcript.TRANSCRIPT, False)
+
+    def test_recent_meetings_validate_files_and_evict_inactive_sheets(self):
+        first, second, third = (self._meeting(f"2026-10-27_1{n}-00") for n in range(3))
+        for folder in (first, second, third):
+            (folder / minutes.FILE).write_text("# Original", "utf8")
+        with mock.patch("knotes.ui.minutes_view.RECENT_SHEETS", 2):
+            view = self.program.open_meeting(first, TRANSCRIPT)
+            original = view.minutes.sheet
+            blocks = view._transcript_blocks
+            self.program.open_meeting(second)
+            self.program.open_meeting(first)
+            self.assertIs(view.minutes.sheet, original)
+            self.assertIs(view._transcript_blocks, blocks)
+            self.program.open_meeting(third)
+            self.assertEqual(set(view.minutes._recent), {first, third})
+            (first / minutes.FILE).write_text("# Updated externally", "utf8")
+            transcript.fix_phrase(first, 0, "New phrase")
+            self.program.open_meeting(first)
+            self.assertIsNot(view.minutes.sheet, original)
+            self.assertEqual(view._rows[0].phrase_text, "New phrase")
+            self.assertEqual(view.minutes._sheets.count(), 2)
+
+    def test_switch_cancelled_on_save_failure_keeps_original_editor(self):
+        first, second = (self._meeting(f"2026-10-27_1{n}-00") for n in range(2))
+        view = self.program.open_meeting(first)
+        view.minutes._start_edit()
+        view.minutes.edit_item.setPlainText("Pending changes")
+        with (
+            mock.patch.object(minutes, "write_draft", side_effect=FULL),
+            mock.patch.object(view, "_close_anyway", return_value=False),
+        ):
+            self.assertIsNone(self.program.open_meeting(second))
+        self.assertEqual(view.folder, first)
+        self.assertEqual(view.minutes.edit_item.toPlainText(), "Pending changes")
+        self.assertEqual(self.program._transcript_windows, {first: view})
+        self.assertFalse((second / minutes.FILE).exists())
+
+    def test_bad_destination_does_not_leave_the_view_bound_to_the_wrong_folder(self):
+        first, second = (self._meeting(f"2026-10-27_1{n}-00") for n in range(2))
+        view = self.program.open_meeting(first)
+        with (
+            mock.patch.object(view, "refresh", side_effect=ValueError("Invalid metadata")),
+            mock.patch.object(self.program, "_show_error") as report,
+        ):
+            self.assertIsNone(self.program.open_meeting(second))
+        report.assert_called_once()
+        self.assertEqual(self.program._transcript_windows, {})
+        self.assertIsNone(self.program.window.meeting)
+        self.assertEqual(self.program.open_meeting(first).folder, first)
+
     def test_minutes_button_and_place_from_the_minutes_as_before(self):
         """No minutes yet: the minutes tab with its "Write minutes" button; a click on a time in the minutes opens
         the transcript, and the next meeting opens there too."""
@@ -438,6 +518,33 @@ class TestApplySettings(unittest.TestCase):
 
 
 class TestHelpers(unittest.TestCase):
+    def test_navigation_reuses_list_only_for_current_folder(self):
+        program = program_for(self)
+        root = program.settings.recordings
+        program._list_cache = root, [catalog.Meeting(root / "demo", catalog.READY, project="Склад")]
+        with mock.patch.object(catalog, "list_", return_value=[]) as read:
+            self.assertEqual(program._projects(), ["Склад"])
+            read.assert_not_called()
+            program.settings.recordings_folder = str(root / "another")
+            self.assertEqual(program._projects(), [])
+            read.assert_called_once_with(root / "another")
+
+    def test_section_navigation_does_not_reload_hidden_list(self):
+        program = program_for(self)
+        program._list_cache = program.settings.recordings, []
+        with (
+            mock.patch.object(program, "_refresh_window") as refresh,
+            mock.patch.object(program, "check_updates"),
+            mock.patch.object(app.system, "bring_to_front"),
+        ):
+            program.window._section_chosen("справка")
+            page = program.window.page
+            program.window._section_chosen("справка")
+            self.assertIs(program.window.page, page)
+            refresh.assert_not_called()
+            program.window._section_chosen("встречи")
+            refresh.assert_called_once_with(always=True)
+
     def test_projects_and_recognition_params_in_one_place(self):
         program = program_for(self)
         folder = program.settings.recordings / "2026-10-27_10-00"

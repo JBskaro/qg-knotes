@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
 from knotes import failures, disk_names, projects as project_data
 from knotes import catalog, transcript, system, meeting_list, meeting_rows, project_rename, video_guide
 from knotes.meeting_rows import MeetingItem, Progress
+from knotes.ui.activity_button import ActivityButton
 from knotes.ui.archive_results import ArchiveResults, Search
 from knotes.ui import tour
 from knotes.ui import style
@@ -78,6 +79,10 @@ class MeetingsWindow(QWidget):
     speech_settings = Signal()
     help_page = Signal()
     notebook = Signal()
+    saving_workspace = Signal()
+    quick_open = Signal()
+    beside = Signal(object)
+    library = Signal()
     summary = Signal()
     tasks = Signal(object)  # task board: project (None - all)
     search_hit = Signal(object)
@@ -148,7 +153,9 @@ class MeetingsWindow(QWidget):
         self.search = style.ClearableLine()
         self.search.setPlaceholderText(tr("Search all meetings  Ctrl+F"))
         self.search.setClearButtonEnabled(True)
-        self.search.addAction(style.icon(style.SEARCH, "#888780"), QLineEdit.ActionPosition.LeadingPosition)
+        jump = self.search.addAction(style.icon(style.SEARCH, "#888780"), QLineEdit.ActionPosition.LeadingPosition)
+        jump.setToolTip(tr("Quick open  Ctrl+P"))
+        jump.triggered.connect(lambda: self.quick_open.emit())
         self._search_delay = QTimer(self, singleShot=True, interval=300)
         self._search_delay.timeout.connect(lambda: self._show_items(always=True))
         self.search.textChanged.connect(self._search_changed)
@@ -161,6 +168,8 @@ class MeetingsWindow(QWidget):
         top.setSpacing(8)
         top.addWidget(self.recording)
         top.addWidget(self.search, 1)
+        self.activity_button = ActivityButton(self)
+        top.addWidget(self.activity_button)
         self.projects_column = SidebarPanel(self.panel)
         self.update_button = self.projects_column.update_button
         self.update_button.clicked.connect(self.update_requested)
@@ -199,6 +208,9 @@ class MeetingsWindow(QWidget):
         self._details_layer = style.layer(self._list_row, self.details, padding=4)
         self.right_ = QStackedWidget()  # the open meeting or a section page
         self.right_.addWidget(self._details_layer)
+        self._build_columns(top)
+
+    def _build_columns(self, top: QHBoxLayout) -> None:
         self.columns = QSplitter(Qt.Orientation.Horizontal)
         self.columns.setObjectName("колонки")
         self.columns.setHandleWidth(8)  # the window background shows between the cards
@@ -216,7 +228,14 @@ class MeetingsWindow(QWidget):
         self.project_page: ProjectPage | None = None  # on the right when a project is selected and no meeting is open
         column = QVBoxLayout(self)
         column.addLayout(top)
-        column.addWidget(self.columns, 1)
+        self._beside = False
+        self.workspace = QSplitter()
+        self.workspace.setChildrenCollapsible(False)
+        self.workspace.addWidget(self.columns)
+        self.workspace.setStretchFactor(0, 1)
+        column.addWidget(self.workspace, 1)
+        self.kept: dict[str, QWidget] = {}
+        self._queries: dict[str, str] = {}
 
     def _pending_button(self) -> QPushButton:
         button = QPushButton(tr("Need processing"), checkable=True)
@@ -276,6 +295,8 @@ class MeetingsWindow(QWidget):
             )
         for key_seq, action in (
             ("Alt+Left", self.go_back),
+            ("Ctrl+P", self.quick_open.emit),
+            ("Ctrl+J", self.activity_button.toggle),
             ("F11", self.expand),
             ("Ctrl+1", lambda: self.show_column("проекты", None)),
             ("Ctrl+2", lambda: self.show_column("встречи", None)),
@@ -288,47 +309,64 @@ class MeetingsWindow(QWidget):
         self._snapshot = ()
         self.panel.refresh_view()
         self.projects_column.repaint_theme()
+        self.activity_button.refresh()
         if self._kinds:
             self._show_items()
-        for page in (self.page, self.meeting):
+        for page in (self.page, self.meeting, *self.kept.values()):
             if page is not None and hasattr(page, "repaint_theme"):
                 page.repaint_theme()
 
     # --- sections: pages in place of the list and the meeting ---------------------------------------------
+
+    @property
+    def section(self) -> str:
+        return self._page_section if self.page else "встречи"
 
     def _section_chosen(self, section: str) -> None:
         """A click on a section on the left. "Meetings" goes to the list and brings it back if it is hidden, also from
         another section; the program opens the other sections (signals) and calls show_page."""
         if section == "свернуть":
             self.show_column("проекты", None)
-        elif self.page is not None and self._page_section == section and section in ("блокнот", "задачи"):
+        elif self.page is not None and self._page_section == section:
             return
         elif section == "встречи":
             if self.go_back():
-                self._pick_project(None)
+                if self.project is not None or self.project_page is not None:
+                    self._pick_project(None)
                 if "встречи" in self._hidden:
                     self.restore_columns()
         else:
             {
                 "задачи": lambda: self.tasks.emit(None),
                 "сводка": self.summary.emit,
+                "инструкции": self.library.emit,
                 "настройки": self.config.emit,
                 "справка": self.help_page.emit,
                 "блокнот": self.notebook.emit,
             }[section]()
 
-    def show_page(self, widget: QWidget, heading: str, section: str = "") -> bool:
+    def clear_cache(self) -> None:
+        for page in self.kept.values():
+            page.deleteLater()
+        self.kept.clear()
+        self._queries.clear()
+
+    def show_page(self, widget: QWidget, heading: str, section: str = "", *, keep: bool = False) -> bool:
         """A section to the right of the sections column, in place of the list and the meeting; the previous section
         page closes."""
         if not self._close_page():
-            widget.deleteLater()
+            if not keep or section not in self.kept:
+                widget.deleteLater()
             return False
+        self.kept.pop(section, None)
+        widget.setProperty("keepPage", keep)
         self.page = widget
         self._page_section = section
         if hasattr(widget, "search_hint"):
             self._lend_search(widget)
         self.right_.addWidget(widget)
         self.right_.setCurrentWidget(widget)
+        widget.show()
         self._show_projects()
         self.projects_column.select(section)
         self._apply_columns()
@@ -368,12 +406,18 @@ class MeetingsWindow(QWidget):
             self.projects_column.select(self._page_section)
             return False
         widget, self.page = self.page, None
+        keep = widget.property("keepPage")
         if hasattr(widget, "search_hint"):
+            if keep:
+                self._queries[self._page_section] = self.search.text()
             self._take_search_back()
         self.right_.setCurrentWidget(self._details_layer)
         widget.close()
         self.right_.removeWidget(widget)
-        widget.deleteLater()
+        if keep:
+            self.kept[self._page_section] = widget
+        else:
+            widget.deleteLater()
         return True
 
     # --- open meeting and columns --------------------------------------------------------------------------
@@ -392,11 +436,14 @@ class MeetingsWindow(QWidget):
         if hasattr(widget, "expand"):
             widget.expand.connect(self.expand)
         self._apply_columns()
+        self.meeting_selected(heading)
+        return True
+
+    def meeting_selected(self, heading: str) -> None:
         self._heading = f"{heading} - {style.NAME}"
         self.setWindowTitle(self._heading)
-        self._highlight(getattr(widget, "folder", None))
-        fade_in(widget)
-        return True
+        self.select_meeting(getattr(self.meeting, "folder", None))
+        fade_in(self.meeting)
 
     def close_meeting(self) -> bool:
         """False: the meeting stays open, it has an edit that could not be saved and the user keeps it."""
@@ -414,7 +461,7 @@ class MeetingsWindow(QWidget):
         self.setWindowTitle(style.NAME)
         return True
 
-    def _highlight(self, folder: pathlib.Path | None) -> None:
+    def select_meeting(self, folder: pathlib.Path | None) -> None:
         """The open meeting is selected in the list too, even when it was opened from a message."""
         for number in range(self.list_.count()):
             element = self.list_.item(number)
@@ -453,6 +500,10 @@ class MeetingsWindow(QWidget):
             self._auto_folded, self._hidden = False, self._hidden - {"проекты"}
             self._apply_columns()
 
+    def beside_open(self, opened: bool) -> None:
+        self._beside = opened
+        self._apply_columns()
+
     def _apply_columns(self) -> None:
         """Columns by what is hidden and whether a section is open; an expanded sections column gets its previous
         width back. The icon in the meeting shows whether it brings the columns back."""
@@ -466,7 +517,9 @@ class MeetingsWindow(QWidget):
             widths[2] = max(0, widths[2] + widths[0] - new_one)
             widths[0] = new_one
             self.columns.setSizes(widths)
-        self.meetings_column.setVisible("встречи" not in self._hidden and self.page is None)
+        self.meetings_column.setVisible(
+            "встречи" not in self._hidden and self.page is None and not (self._beside and self.meeting is not None)
+        )
         self._list_row.setVisible("встречи" in self._hidden and self._hidden != ALL_HIDDEN and self.page is None)
         if self.meeting is not None and hasattr(self.meeting, "full_width"):
             self.meeting.full_width(self._hidden == ALL_HIDDEN)
@@ -506,6 +559,11 @@ class MeetingsWindow(QWidget):
     def closeEvent(self, event: QCloseEvent) -> None:
         """The window hides by the clock: the page and the meeting close (the minutes edit is saved, sound stops). A
         meeting that keeps an edit it could not save keeps the window open too."""
+        if hasattr(self, "close_side") and not self.close_side():
+            event.ignore()
+            return
+        if self.isVisible():
+            self.saving_workspace.emit()
         if (
             (self.project_page is not None and not self.project_page.save())
             or not self.go_back()
@@ -521,9 +579,10 @@ class MeetingsWindow(QWidget):
         busy_items: dict[pathlib.Path, meeting_list.Busy],
         progress: dict[pathlib.Path, Progress],
         price_per_second: float | None,
+        overviews: dict[pathlib.Path, tuple[str, bool]] | None = None,
     ) -> None:
         """Meeting list; for busy ones, what the program is doing with them now ("Recording", "Transcribing")."""
-        self._kinds = meeting_rows.items(meetings, busy_items, progress, price_per_second)
+        self._kinds = meeting_rows.items(meetings, busy_items, progress, price_per_second, overviews)
         if hasattr(self.meeting, "transcription_state"):
             self.meeting.transcription_state(self._open_among(self._kinds))
         self.projects_column.set_counts(meetings=len(self._kinds))
@@ -539,10 +598,7 @@ class MeetingsWindow(QWidget):
         self._snapshot = (
             query,
             project,
-            tuple(
-                (dataclasses.replace(v, progress=progress), e) if v.meeting.folder == folder else (v, e)
-                for v, e in rows
-            ),
+            meeting_rows.with_progress(rows, folder, progress),
             pending,
         )
         for number in range(self.list_.count()):
@@ -620,13 +676,19 @@ class MeetingsWindow(QWidget):
         if self._search_delay.isActive():  # the meeting query typed just before still applies
             self._search_delay.stop()
             self._show_items(always=True)
-        self.search.clear()  # with its signal, or the clear button stays on the empty box; the help shows its topics
+        self.search.setText(self._queries.get(self._page_section, ""))
         self.search.setPlaceholderText(page.search_hint)
-        if hasattr(page, "search_hint_changed"):  # the board's own project button changes what it searches
-            page.search_hint_changed.connect(self.search.setPlaceholderText)
-        QShortcut(QKeySequence(QKeySequence.StandardKey.Find), page, self.search.setFocus).setContext(
-            Qt.ShortcutContext.WidgetWithChildrenShortcut
-        )
+        if not page.property("searchBound"):
+            if hasattr(page, "search_hint_changed"):
+                page.search_hint_changed.connect(lambda hint: self._update_hint(page, hint))
+            QShortcut(QKeySequence(QKeySequence.StandardKey.Find), page, self.search.setFocus).setContext(
+                Qt.ShortcutContext.WidgetWithChildrenShortcut
+            )
+            page.setProperty("searchBound", True)
+
+    def _update_hint(self, page: QWidget, hint: str) -> None:
+        if self.page is page:
+            self.search.setPlaceholderText(hint)
 
     def _take_search_back(self) -> None:
         self.search.setText(self._meetings_query)
@@ -823,7 +885,7 @@ class MeetingsWindow(QWidget):
         self.results.request(None)
         self.results.hide()
         kinds = in_project
-        snapshot = (query, self.project, tuple((v, v.meeting.folder.exists()) for v in kinds), pending)
+        snapshot = (query, self.project, kinds, pending)
         if snapshot == self._snapshot and not always:
             return
         self._snapshot = ()  # remembered once the list is built: a rebuild cut off by an error is done again
@@ -977,6 +1039,8 @@ class MeetingsWindow(QWidget):
             menu.addAction(
                 QAction(tr("Открыть расшифровку"), menu, shortcut="Enter", triggered=lambda: self._main_point(one))
             )
+        if one and one.meeting.status == catalog.READY:
+            menu.addAction(tr("Open beside"), lambda: self.beside.emit(one.meeting.folder))
         self._guide_menu(menu, selected_items)
         allowed = [v for v in selected_items if v.recognizable and v.meeting.folder not in self.active_guides]
         if allowed:

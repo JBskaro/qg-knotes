@@ -122,9 +122,36 @@ Select up to 50 videos in the meetings list. Right-click and choose **Create vid
 The combined guide is saved with the first video.
 
 Use a vision model or a connected MCP assistant. The model receives the selected screenshots and available
-transcript text. Screenshots are not anonymized. Cloud requests may incur charges.
+transcript text. Cloud requests may incur charges. Double-click a frame to replace it, add another time
+or draw masks. **Mask personal data** checks selected images locally using Windows OCR. Review the
+results before sharing. OCR can miss sensitive data. The original videos stay unchanged.
+
+Open **Guides** to find existing guides by meeting or project. Arrows mark highlighted controls when space permits.
 Open the HTML guide in a browser to edit steps, replace screenshots, highlight details and save a copy.
 Export to Word or Markdown, or print to PDF.
+
+### Quick navigation and side-by-side documents
+
+Press **Ctrl+P** or click the magnifying glass in the search bar. Type a meeting, note, project,
+task or guide name. **Enter** opens the result. **Ctrl+Enter** opens a meeting or note on the right.
+Click the pencil by the meeting tabs to take notes alongside the minutes. Hover over a timestamp
+in the minutes to preview the transcript.
+
+In the notebook, hold **Ctrl** and scroll over the text to zoom. **Ctrl+0** restores 100%.
+Zooming leaves the saved formatting unchanged.
+
+The app restores the meeting, tab and reading position the next time you open it.
+Resume playback manually when ready.
+
+### Processing and recovery
+
+Transcription progress appears in the meeting row. An icon beside the search bar appears while jobs
+are active or need attention. Click it to check progress, view errors, cancel a job, retry or open a result.
+**Ctrl+J** opens the history even when the icon is hidden. After a restart,
+choose **Resume** to review interrupted work. Video previews require the original files or archive.
+The app reuses saved matching responses. An interrupted request may already have incurred charges.
+For MCP, ask the assistant for a fresh preview. Clearing history also removes saved selections.
+The summary now tracks new guide expenses separately. Older expenses remain under minutes.
 
 ### And also
 

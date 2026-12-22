@@ -40,7 +40,18 @@ from PySide6.QtWidgets import (
 from knotes import catalog, failures, notebook, transcript
 from knotes.language import tr, tr_key
 from knotes.ui import style, board_writes
-from knotes.ui.notebook_editor import BOLD, DISC, ITALIC, MARKDOWN, NUMBER, STRIKE, NoteDocument, NoteEditor, link_url
+from knotes.ui.notebook_editor import (
+    BOLD,
+    DISC,
+    ITALIC,
+    MARKDOWN,
+    NUMBER,
+    STRIKE,
+    NoteDocument,
+    NoteEditor,
+    NoteZoom,
+    link_url,
+)
 
 log = logging.getLogger(__name__)
 ROLE = Qt.ItemDataRole.UserRole
@@ -80,6 +91,9 @@ class _TitleDelegate(QStyledItemDelegate):
 
 
 class NotebookPage(QWidget):
+    beside = Signal(str)
+    selected_note = Signal(str)
+
     def __init__(self, recordings: pathlib.Path, projects: list[str], project_looks: dict[str, dict] | None = None):
         super().__init__()
         self.recordings = recordings
@@ -191,6 +205,10 @@ class NotebookPage(QWidget):
         self.preview.setFrameShape(QFrame.Shape.NoFrame)
         self.preview.setOpenLinks(False)
         self.preview.anchorClicked.connect(self._open_link)
+        self.zoom = NoteZoom(self.body, self.preview)
+        QShortcut(QKeySequence("Ctrl+0"), self.editor_panel, self.zoom.reset).setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
         self.stack = QStackedWidget()
         self.stack.addWidget(self.body)
         self.stack.addWidget(self.preview)
@@ -275,6 +293,7 @@ class NotebookPage(QWidget):
         note = item.data(ROLE)
         menu = QMenu(self.list_)
         menu.addAction(tr("Rename"), lambda: self._rename(note))
+        menu.addAction(tr("Open beside"), lambda: self.beside.emit(note.id))
         menu.addAction(tr("Delete note…"), lambda: self._delete(note))
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.list_.viewport().mapToGlobal(point))
@@ -465,6 +484,22 @@ class NotebookPage(QWidget):
             else:
                 self.preview.document().setMarkdown(self._current.text, MARKDOWN)
 
+    def resume(self, projects: list[str], looks: dict) -> None:
+        self._projects, self._project_looks = projects, looks
+        self._show_project_filter()
+        try:
+            items = notebook.list_(self.recordings)
+        except (OSError, ValueError) as error:
+            self._report(error)
+            return
+        if items != self._items:
+            self._items = items
+            fresh = next((note for note in items if note.id == self._current.id), None)
+            if self._current.id and fresh != self._current:
+                self._open(fresh or notebook.Note())
+            else:
+                self._show_list()
+
     def _refresh(self) -> None:
         try:
             self._items = notebook.list_(self.recordings)
@@ -512,6 +547,7 @@ class NotebookPage(QWidget):
             return
         if self.save():
             self._open(note)
+            self.selected_note.emit("note:" + note.id)
         else:
             self._show_list()
 
@@ -525,10 +561,13 @@ class NotebookPage(QWidget):
         self.status.hide()
         self._show_list()
 
+    def note_by_id(self, key: str) -> notebook.Note | None:
+        return next((item for item in self._items if item.id == key), None)
+
     def open_note(self, key: str) -> None:
         if not self.save():
             return
-        note = next((item for item in self._items if item.id == key), None)
+        note = self.note_by_id(key)
         if note:
             self._set_filter(None, note.archived)
             self.archive.setChecked(note.archived)
@@ -610,6 +649,9 @@ class NotebookPage(QWidget):
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self.save():
             event.ignore()
+            return
+        if self.property("beside"):
+            super().closeEvent(event)
             return
         state = notebook.View(self._project_filter, self._current.id, self.body.textCursor().position(), self._archived)
         try:

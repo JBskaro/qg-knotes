@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from knotes import archive_search, catalog, language, meeting_list, minutes, tasks, transcript
+from knotes import archive_search, catalog, language, meeting_list, meeting_rows, minutes, tasks, transcript
 
 MINUTES = "# Итоги\n\n## Решения\n\n1. А.\n2. Б.\n\n## Задачи\n\n1. Сделать. Игорь.\n"
 
@@ -38,6 +38,16 @@ class TestMeetingList(unittest.TestCase):
         with mock.patch.object(catalog, "list_", wraps=catalog.list_) as listed:
             meeting_list.read(self.recordings, False)
         self.assertEqual(listed.call_count, 1)
+
+    def test_rows_use_background_minutes_and_get_changes_on_refresh(self):
+        for text in ("", MINUTES):
+            (self.first / minutes.FILE).write_text(text, encoding="utf-8")
+            data = meeting_list.read(self.recordings, False)
+            with mock.patch.object(meeting_list, "minutes_overview") as read:
+                rows = meeting_rows.items(data.meetings, {}, {}, data.price, data.overviews)
+                read.assert_not_called()
+            row = next(item for item in rows if item.meeting.folder == self.first)
+            self.assertEqual(row.has_minutes, bool(text))
 
     def test_busy_states_shown_in_the_interface_language(self):
         self.assertEqual(meeting_list.Busy.TRANSCRIBING.caption, "Распознается")

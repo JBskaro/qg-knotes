@@ -37,21 +37,20 @@ class Snapshot:
     meetings: list[catalog.Meeting]
     price: float | None  # of a second of audio; None when nothing is paid or there is nothing to estimate from
     open_tasks: int | None  # None: the board could not be read, the previous count stays
+    overviews: dict[pathlib.Path, tuple[str, bool]] = dataclasses.field(default_factory=dict)
 
 
 def read(recordings: pathlib.Path, priced: bool) -> Snapshot:
     """Everything the list shows, for a background thread; the minutes summaries are read here too, so the window
     thread finds them ready."""
     meetings = catalog.list_(recordings)
-    for meeting in meetings:
-        if meeting.status == catalog.READY:
-            minutes_overview(meeting.folder)
+    overviews = {m.folder: minutes_overview(m.folder) for m in meetings if m.status == catalog.READY}
     try:
         open_tasks = sum(z.opened for z in tasks.tasks(recordings, None, meetings))
     except (OSError, ValueError) as error:  # ValueError: minutes not in UTF-8
         log.warning("task board not read for the list: %s", error)
         open_tasks = None
-    return Snapshot(meetings, catalog.price_per_second(meetings) if priced else None, open_tasks)
+    return Snapshot(meetings, catalog.price_per_second(meetings) if priced else None, open_tasks, overviews)
 
 
 def search_pattern(query: str) -> re.Pattern:

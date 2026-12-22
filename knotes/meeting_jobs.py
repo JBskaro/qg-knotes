@@ -7,6 +7,7 @@ minutes do not wait while other meetings are recognized. Results come to the win
 is no longer busy by then.
 """
 
+import dataclasses
 import logging
 import pathlib
 import threading
@@ -15,8 +16,9 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal
 
-from knotes import catalog, entry, failures, minutes, recognition, recording, screen, transcript
+from knotes import activity, providers, catalog, entry, failures, minutes, recognition, recording, screen, transcript
 from knotes.meeting_list import Busy
+from knotes.language import tr
 from knotes.meeting_rows import Progress
 from knotes.ui.background import run_in_background
 
@@ -33,6 +35,7 @@ class Jobs(QObject):
 
     def __init__(self):
         super().__init__()
+        self.histories: dict[pathlib.Path, activity.Activity] = {}
         self.busy: dict[pathlib.Path, Busy] = {}
         self.minutes: set[pathlib.Path] = set()  # meetings whose minutes are being written now
         self.progress: dict[pathlib.Path, Progress] = {}
@@ -52,12 +55,7 @@ class Jobs(QObject):
         if folder in self.busy:
             return False
         self.busy[folder] = Busy.TRANSCRIBING
-        progress = self._progress_for(folder)
-        run_in_background(
-            self.pool,
-            lambda: recognize_folder(folder, params, (again, delete_after), progress),
-            lambda result: self._transcribed(folder, result),
-        )
+        self._queue(folder, params, (again, delete_after))
         return True
 
     def take_file(
@@ -70,23 +68,54 @@ class Jobs(QObject):
         run_in_background(
             self.pool,
             lambda: recognition.folder_for_file(file, recordings),
-            lambda result: self._import_at(file, result, params, delete_after),
+            lambda result: self._import_at(file, result, params, delete_after, recordings),
         )
 
     def _import_at(
-        self, file: pathlib.Path, folder: pathlib.Path | Exception, params: recognition.Params, delete_after: bool
+        self,
+        file: pathlib.Path,
+        folder: pathlib.Path | Exception,
+        params: recognition.Params,
+        delete_after: bool,
+        recordings: pathlib.Path,
     ) -> None:
         self.busy.pop(file, None)
         if isinstance(folder, Exception):
+            if history := self.histories.get(recordings):
+                history.error(file.name, failures.text(folder))
             self.transcribed.emit(file, folder)
             return
         if folder in self.busy:
             return
         self.busy[folder] = Busy.TRANSCRIBING
+        self._queue(folder, params, (False, delete_after), file)
+
+    def _queue(
+        self,
+        folder: pathlib.Path,
+        params: recognition.Params,
+        flags: tuple[bool, bool],
+        source: pathlib.Path | None = None,
+    ) -> None:
         progress = self._progress_for(folder)
+        history = self.histories.get(folder.parent)
+        item = activity.Item(activity.SPEECH, [folder.name], catalog.display_title(folder))
+        if history:
+            stop = threading.Event()
+            history.begin(item, stop)
+            params = dataclasses.replace(params, cancel=stop)
+
+        def work() -> pathlib.Path:
+            if history:
+                history.started.emit(item.key)
+                providers.stop_on(params.cancel)()
+            if source:
+                recognition.import_track(source, folder)
+            return recognize_folder(folder, params, flags, progress)
+
         run_in_background(
             self.pool,
-            lambda: recognize_folder(recognition.import_track(file, folder), params, (False, delete_after), progress),
+            work,
             lambda result: self._transcribed(folder, result),
         )
 
@@ -95,7 +124,12 @@ class Jobs(QObject):
         self.busy.pop(folder, None)
         self.progress.pop(folder, None)
         if isinstance(result, Exception) and not isinstance(result, transcript.JobBusy) and folder.exists():
-            catalog.mark_error(folder, failures.text(result))
+            reason = tr("Cancelled") if isinstance(result, providers.Cancelled) else failures.text(result)
+            catalog.mark_error(folder, reason)
+        if history := self.histories.get(folder.parent):
+            key = activity.SPEECH, folder.name
+            stop = history.stops.get(key)
+            history.finish(key, result, bool(stop and stop.is_set() and isinstance(result, Exception)))
         self.transcribed.emit(folder, result)
 
     def restore(self, recordings: pathlib.Path) -> list[pathlib.Path]:
@@ -133,11 +167,20 @@ class Jobs(QObject):
 
     def _show_progress(self) -> None:
         for folder in self._progress_changed & self.progress.keys():
-            self.progress_shown.emit(folder, self.progress[folder])
+            info = self.progress[folder]
+            if history := self.histories.get(folder.parent):
+                history.advanced.emit((activity.SPEECH, folder.name), info.done_count, info.total)
+            self.progress_shown.emit(folder, info)
         self._progress_changed.clear()
 
     def compose(self, folder: pathlib.Path, params: minutes.Params) -> None:
         self.minutes.add(folder)
+        if history := self.histories.get(folder.parent):
+            stop = threading.Event()
+            history.begin(
+                activity.Item(activity.MINUTES, [folder.name], catalog.display_title(folder), "running"), stop
+            )
+            params = dataclasses.replace(params, cancel=stop)
         run_in_background(
             self.minutes_pool,
             lambda: minutes.compose(folder, params),
@@ -146,6 +189,8 @@ class Jobs(QObject):
 
     def _composed(self, folder: pathlib.Path, result: object) -> None:
         self.minutes.discard(folder)
+        if history := self.histories.get(folder.parent):
+            history.finish((activity.MINUTES, folder.name), result, isinstance(result, providers.Cancelled))
         self.minutes_written.emit(folder, result)
 
 

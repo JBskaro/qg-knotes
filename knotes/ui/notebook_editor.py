@@ -4,9 +4,10 @@
 import re
 from collections.abc import Iterator
 
-from PySide6.QtCore import QByteArray, Qt, QUrl
+from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QUrl
 from PySide6.QtGui import (
     QFont,
+    QImage,
     QKeyEvent,
     QSyntaxHighlighter,
     QTextBlock,
@@ -18,6 +19,7 @@ from PySide6.QtGui import (
     QTextListFormat,
     QTextTableFormat,
     QTextLength,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import QTextEdit
 
@@ -46,8 +48,58 @@ def link_url(address: str) -> QUrl | None:
 
 
 class NoteDocument(QTextDocument):
+    def set_zoom(self, percent: int, dpi: int) -> None:
+        # Layout DPI also scales explicit HTML font sizes without editing the saved note.
+        if percent == 100:
+            self.documentLayout().setPaintDevice(None)
+        else:
+            metrics = QImage(1, 1, QImage.Format.Format_ARGB32)
+            dots = round(dpi * percent / 100 / 0.0254)
+            metrics.setDotsPerMeterX(dots)
+            metrics.setDotsPerMeterY(dots)
+            self.documentLayout().setPaintDevice(metrics)
+            self._metrics = metrics  # Qt borrows the paint device.
+        self.markContentsDirty(0, self.characterCount())
+
     def loadResource(self, _type: int, _name: QUrl) -> QByteArray:
         return QByteArray()
+
+
+class NoteZoom(QObject):
+    def __init__(self, editor: QTextEdit, preview: QTextEdit):
+        super().__init__(editor)
+        self._views = {view.viewport(): view for view in (editor, preview)}
+        self._percent = 100
+        self._delta = 0
+        for viewport in self._views:
+            viewport.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if not isinstance(event, QWheelEvent) or event.modifiers() != Qt.KeyboardModifier.ControlModifier:
+            return False
+        self._delta += event.angleDelta().y()
+        steps = int(self._delta / 120)
+        self._delta -= steps * 120
+        percent = min(300, max(50, self._percent + steps * 10))
+        if percent != self._percent:
+            view = self._views[watched]
+            anchor = view.cursorForPosition(event.position().toPoint())
+            before = view.cursorRect(anchor).top()
+            self._apply(percent)
+            scroll = view.verticalScrollBar()
+            scroll.setValue(scroll.value() + view.cursorRect(anchor).top() - before)
+        event.accept()
+        return True
+
+    def reset(self) -> None:
+        self._delta = 0
+        self._apply(100)
+
+    def _apply(self, percent: int) -> None:
+        self._percent = percent
+        for view in self._views.values():
+            view.document().set_zoom(percent, view.logicalDpiY())
+            view.viewport().update()
 
 
 class HeadingStyle(QSyntaxHighlighter):

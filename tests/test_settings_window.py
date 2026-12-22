@@ -50,6 +50,18 @@ class TestSettingsWindow(unittest.TestCase):
     def tearDown(self):
         self.window.deleteLater()
 
+    def test_devices_only_queried_when_opening_meetings(self):
+        with mock.patch("knotes.recording.device_list", return_value=([], [])) as devices:
+            window = settings_window.SettingsWindow(settings.Settings())
+            self.addCleanup(window.deleteLater)
+            window.show_section("программа")
+            window.close()
+            devices.assert_not_called()
+            self.window.show_section("встречи")
+            self.window.show_section("протоколы")
+            self.window.show_section("встречи")
+            devices.assert_called_once_with()
+
     def test_name_saved_with_mark_and_no_extra_writes(self):
         self.window.minutes.name.setText(" Дмитрий ")
         self.window.minutes.name.editingFinished.emit()
@@ -211,6 +223,7 @@ class TestSettingsFailures(TestSettingsWindow):
         self.assertEqual(self.changes[-1].vocabulary, [{"правильно": "Claude", "варианты": ["клод", "cloud"]}])
 
     def test_icons_follow_theme(self):
+        self.window.show_section("встречи")
         red = settings_window.QColor("#FF0000")
         with (
             mock.patch.object(settings_window, "_ink", return_value=red),

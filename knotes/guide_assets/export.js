@@ -66,6 +66,12 @@ function packWord(files, body, links) {
   files['word/document.xml'] = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="'+office+
     '" xmlns:a="'+drawing+'main" xmlns:wp="'+drawing+'wordprocessingDrawing" xmlns:pic="'+drawing+'picture"><w:body>'+body+'</w:body></w:document>';
 }
+function pointTo(box) {
+  const x = parseFloat(box.style.left);
+  const end = x + parseFloat(box.style.width);
+  box.classList.toggle('flip', x < 100-end);
+  box.classList.toggle('wide', Math.max(x,100-end)<9);
+}
 function screenshot(img) {
   const box = img.parentNode.querySelector('i');
   if (!box) return img.src;
@@ -76,7 +82,16 @@ function screenshot(img) {
   ctx.drawImage(img,0,0);
   ctx.strokeStyle = '#db4124';
   ctx.lineWidth = 4;
-  ctx.strokeRect(...['left','top','width','height'].map((k,i)=>parseFloat(box.style[k])*(i%2?canvas.height:canvas.width)/100));
+  const [x,y,w,h]=['left','top','width','height'].map((k,i)=>parseFloat(box.style[k])*(i%2?canvas.height:canvas.width)/100);
+  ctx.strokeRect(x,y,w,h);
+  if (!box.classList.contains('wide')) {
+    const flip=box.classList.contains('flip');
+    const scale=Math.min(1.6,canvas.width/800);
+    ctx.translate(flip ? x+w+5 : x-5,y+h/2);
+    ctx.scale(flip ? -scale : scale,scale);
+    ctx.fillStyle=ctx.strokeStyle;
+    ctx.fill(new Path2D('M0 0 L-17 -11 L-17 -3 L-42 -3 L-42 3 L-17 3 L-17 11 Z'));
+  }
   return canvas.toDataURL('image/jpeg',.95);
 }
 async function exportGuide(word) {
